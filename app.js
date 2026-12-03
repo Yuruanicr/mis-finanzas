@@ -491,7 +491,8 @@ function previewHTML(p) {
     ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Categoría de ${esc(it.desc)}">${catSubOptions(it.cat || p.cat, it.sub)}</select></div>`).join('')}</details>` : ''}
   ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}
-  <button class="btn accent" id="psave" type="button">✓ ${p.match ? 'Guardar y unir con el que ya tenías' : p.type === 'entrada' ? 'Guardar entrada' : p.type === 'cambio' ? 'Guardar cambio' : 'Guardar gasto'}</button></div>`;
+  <button class="btn accent" id="psave" type="button">✓ ${p.match ? 'Guardar y unir con el que ya tenías' : p.type === 'entrada' ? 'Guardar entrada' : p.type === 'cambio' ? 'Guardar cambio' : 'Guardar gasto'}</button>
+  <div class="line" style="margin-top:8px"><button class="btn ghost" id="pcancel" type="button" style="margin:0;flex:1">✕ Cancelar, no guardar${photoQueue.length ? ' esta' : ''}</button>${photoQueue.length ? `<button class="btn ghost" id="pcancelall" type="button" style="margin:0;flex:1">✕ Cancelar todas (${photoQueue.length + 1})</button>` : ''}</div></div>`;
 }
 function renderRegistrar() {
   const log = sessionLog.length ? sessionLog : sorted().filter(t => t.date === today()).slice(0, 4).reverse().map(t => ({ text: t.raw || t.note, tx: t }));
@@ -518,6 +519,9 @@ function renderRegistrar() {
       if (ic) { Object.assign(it, { cat: ic, sub: is || null }); learnItem(it); }
       draft.cat = mainCat(draft.items); const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
     const sv = $('#psave'); if (sv) sv.onclick = () => $('#f').requestSubmit();
+    const cancel = all => { draft = null; pageBase = ''; q.value = ''; lastSaved = null; if (all) { photoQueue = []; photoTotal = 0; } if (photoQueue.length) { toast('Cancelada. Sigo con la siguiente foto.'); nextPhoto(); } else { photoTotal = 0; pv.innerHTML = previewHTML(null); toast('Cancelado, no se guardó nada'); } };
+    const cx = $('#pcancel'); if (cx) cx.onclick = () => cancel(false);
+    const cxa = $('#pcancelall'); if (cxa) cxa.onclick = () => cancel(true);
     const ap = $('#paddpage'); if (ap) ap.onclick = () => { pageBase = draft.foto.text; toast('Elige la foto de la otra página'); $('#photoIn').click(); };
     const pp = $('#ppastepage'); if (pp) pp.onclick = () => { pageBase = draft.foto.text; pasteClip(); };
     const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
