@@ -39,6 +39,7 @@ const PALETTE = ['#2F8F5B', '#D9822B', '#C2412D', '#3D6FB6', '#7A5BB5', '#8C6D3F
 
 /* ================= Estado ================= */
 let store, S = null, MOVS = [], RATES = {}, USER = null;
+let photoQueue = [], photoTotal = 0, photoBusy = false;
 let route = 'inicio', movFilter = 'todos', movAcct = null, period = 'mes', pOffset = 0, rFrom = '', rTo = '', draft = null, sessionLog = [];
 
 /* ================= Utilidades ================= */
@@ -193,7 +194,7 @@ function txInfo(t) {
 }
 function txRow(t) {
   const i = txInfo(t), sign = t.type === 'entrada' ? '+' : t.type === 'cambio' ? '' : '−';
-  const eq = t.cur === 'USD' && S.base === 'USD' ? '' : `<small>≈ ${showBase(inBase(t))}</small>`;
+  const ib = inBase(t); const eq = (t.cur === 'USD' && S.base === 'USD') || !ib ? '' : `<small>≈ ${showBase(ib)}</small>`;
   return `<button class="tx" data-edit="${t.id}"><div class="ico" style="background:${i.c}">${esc(i.ic)}</div><div style="min-width:0"><div class="t">${esc(i.title)}</div><div class="s">${esc(i.sub)}</div></div><div class="a num ${t.type === 'entrada' ? 'pos' : ''}">${sign}${money(t.amt, t.cur)}${eq}</div></button>`;
 }
 const sorted = () => [...MOVS].sort((x, y) => y.date.localeCompare(x.date) || (y.createdAt || 0) - (x.createdAt || 0));
@@ -323,7 +324,7 @@ function previewHTML(p) {
   const opts = isIn ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === p.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('')
     : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('');
   const accs = S.accounts.map(a => `<option value="${a.id}" ${a.id === p.acct ? 'selected' : ''}>${esc(a.n)} (${a.cur})</option>`).join('');
-  const eq = p.cur !== 'USD' ? `<span class="hint num">≈ $${fmt(toUSD(stamp(p)))}</span>` : '';
+  const pu = toUSD(stamp(p)); const eq = p.cur !== 'USD' && pu ? `<span class="hint num">≈ $${fmt(pu)}</span>` : '';
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${p.foto ? `<div class="line"><span class="pill">De la foto: ${({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
@@ -335,7 +336,7 @@ function renderRegistrar() {
   <div class="chat">${log.length ? log.map(e => { const i = txInfo(e.tx); return `<div class="bubble">${esc(e.text)}</div><button class="reg" ${e.tx.id ? `data-edit="${e.tx.id}"` : ''}><div class="ico" style="background:${i.c}">${esc(i.ic)}</div><span><b class="num">${e.tx.type === 'entrada' ? '+' : '−'}${money(e.tx.amt, e.tx.cur)}</b> · ${esc(i.sub)}</span></button>`; }).join('')
       : `<div class="empty">Escribe abajo un gasto o una entrada.<br>Si no dices moneda, se toma como bolívares.<br>Pon <b>+</b> al inicio para una entrada.</div>`}</div>`;
   slot.innerHTML = `<div class="composer"><div id="pv">${previewHTML(draft)}</div>
-  <div class="chips scroll">${[['+ Entrada', '+'], ['$', ' $'], ['USDT', ' usdt'], ['CAD', ' cad'], ['Pago móvil', ' pm'], ['Efectivo', ' efectivo'], ['Ayer', ' ayer']].map(([l, v]) => `<button class="chip" data-ins="${v}">${l}</button>`).join('')}<button class="chip" id="photoBtn" type="button">Foto</button><button class="chip" data-sheet="new">Formulario</button><input type="file" id="photoIn" accept="image/*" hidden></div>
+  <div class="chips scroll">${[['+ Entrada', '+'], ['$', ' $'], ['USDT', ' usdt'], ['CAD', ' cad'], ['Pago móvil', ' pm'], ['Efectivo', ' efectivo'], ['Ayer', ' ayer']].map(([l, v]) => `<button class="chip" data-ins="${v}">${l}</button>`).join('')}<button class="chip" id="photoBtn" type="button">Foto</button><button class="chip" data-sheet="new">Formulario</button><input type="file" id="photoIn" accept="image/*" multiple hidden></div>
   <form class="in" id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="Ej: mercado 4.500 pm"><button class="send" aria-label="Guardar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>`;
   view.scrollTop = view.scrollHeight;
   const q = $('#q'), pv = $('#pv');
@@ -349,18 +350,14 @@ function renderRegistrar() {
   q.addEventListener('input', () => { draft = parse(q.value); pv.innerHTML = previewHTML(draft); bind(); });
   slot.querySelectorAll('[data-ins]').forEach(b => b.onclick = () => { const v = b.dataset.ins; q.value = v === '+' ? ('+' + q.value.replace(/^\+/, '')) : (q.value + v); q.dispatchEvent(new Event('input')); q.focus(); });
   $('#photoBtn').onclick = () => $('#photoIn').click();
-  $('#photoIn').onchange = async () => {
-    const file = $('#photoIn').files[0]; $('#photoIn').value = '';
-    if (!file) return;
-    pv.innerHTML = `<div class="preview"><b>Leyendo la foto…</b><span class="hint" id="ocrp">La primera vez tarda un poco más.</span></div>`;
-    try {
-      const { leerFoto } = await import('./ocr.js');
-      const text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; });
-      draft = fromReceipt(text);
-      if (!draft) { pv.innerHTML = `<div class="preview"><b>No encontré el monto en la foto.</b><span class="hint">Escríbelo abajo o prueba con una foto más clara y derecha.</span><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; return; }
-      pv.innerHTML = previewHTML(draft); bind();
-    } catch (err) { pv.innerHTML = previewHTML(null); toast('No se pudo leer la foto: ' + err.message); }
+  $('#photoIn').onchange = () => {
+    const files = [...$('#photoIn').files]; $('#photoIn').value = '';
+    if (!files.length) return;
+    photoQueue = files; photoTotal = files.length;
+    nextPhoto();
   };
+  if (draft && draft.foto) bindQueue();
+  else if (photoQueue.length && !draft) nextPhoto();
   $('#f').addEventListener('submit', async e => {
     e.preventDefault();
     if (!draft) { toast('Escribe un monto, por ejemplo: mercado 4.500'); return; }
@@ -374,9 +371,30 @@ function renderRegistrar() {
     draft = null; q.value = '';
     store.addMov(t).catch(err => toast('No se pudo guardar: ' + err.message));
     toast((t.type === 'entrada' ? 'Entrada' : 'Gasto') + ' guardado: ' + money(t.amt, t.cur));
-    renderRegistrar(); $('#q').focus();
+    renderRegistrar(); if (!photoQueue.length) $('#q').focus();
   });
   bind();
+  function queueLabel() { return photoTotal > 1 ? `Foto ${photoTotal - photoQueue.length} de ${photoTotal}` : ''; }
+  function bindQueue() {
+    const sk = $('#pskip'); if (sk) sk.onclick = () => { draft = null; if (photoQueue.length) nextPhoto(); else { photoTotal = 0; pv.innerHTML = previewHTML(null); } };
+  }
+  async function nextPhoto() {
+    const file = photoQueue.shift();
+    if (!file) { photoTotal = 0; return; }
+    photoBusy = true;
+    const lbl = queueLabel();
+    pv.innerHTML = `<div class="preview"><b>Leyendo ${lbl ? lbl.toLowerCase() : 'la foto'}…</b><span class="hint" id="ocrp">La primera vez tarda un poco más.</span></div>`;
+    const skipBtn = `<button class="pill" id="pskip" type="button">${photoQueue.length ? 'Saltar esta foto' : 'Descartar'}</button>`;
+    try {
+      const { leerFoto } = await import('./ocr.js');
+      const text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
+      draft = fromReceipt(text);
+      if (!draft) { pv.innerHTML = `<div class="preview"><b>${lbl ? lbl + ': ' : ''}no encontré el monto.</b><span class="hint">Escríbelo abajo (ej: farmacia 1.250 pm) o salta esta foto.</span><div class="line">${skipBtn}</div><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; bindQueue(); return; }
+      const dup = draft.ref && MOVS.find(m => m.ref && m.ref === draft.ref);
+      pv.innerHTML = (lbl || dup ? `<div class="line" style="margin-bottom:6px">${lbl ? `<span class="pill">${lbl}</span>` : ''}${dup ? `<span class="pill" style="color:var(--out)">Ya anotaste esta referencia (${dshort(dup.date)})</span>` : ''}${skipBtn}</div>` : `<div class="line" style="margin-bottom:6px">${skipBtn}</div>`) + previewHTML(draft);
+      bind(); bindQueue();
+    } catch (err) { pv.innerHTML = previewHTML(null); toast('No se pudo leer la foto: ' + err.message); photoQueue = []; photoTotal = 0; }
+  }
 }
 
 /* ---------- Ajustes ---------- */
@@ -594,7 +612,7 @@ async function main() {
       S = { ...structuredClone(DEFAULT_SETTINGS), ...data.settings };
       $('#tabbar').hidden = false;
       const typing = document.activeElement && document.activeElement.id === 'q';
-      if (route === 'registrar' && typing) { /* no interrumpir mientras escribe */ }
+      if (route === 'registrar' && (typing || photoBusy || (draft && draft.foto) || photoQueue.length)) { /* no interrumpir mientras escribe o revisa fotos */ }
       else if ($('#sheet').hidden) render();
       if (!rateTried) { rateTried = true; setTimeout(() => ensureTodayRate().catch(() => {}), 2500); }
     });
