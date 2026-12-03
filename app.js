@@ -349,7 +349,7 @@ function previewHTML(p) {
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${!isIn && subsOf(p.cat).length ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
-  ${p.foto ? `<div class="line"><span class="pill">De la foto: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
+  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
 function renderRegistrar() {
@@ -358,7 +358,7 @@ function renderRegistrar() {
   <div class="chat">${log.length ? log.map(e => { const i = txInfo(e.tx); return `<div class="bubble">${esc(e.text)}</div><button class="reg" ${e.tx.id ? `data-edit="${e.tx.id}"` : ''}><div class="ico" style="background:${i.c}">${esc(i.ic)}</div><span><b class="num">${e.tx.type === 'entrada' ? '+' : '−'}${money(e.tx.amt, e.tx.cur)}</b> · ${esc(i.sub)}</span></button>`; }).join('')
       : `<div class="empty">Escribe abajo un gasto o una entrada.<br>Si no dices moneda, se toma como bolívares.<br>Pon <b>+</b> al inicio para una entrada.</div>`}</div>`;
   slot.innerHTML = `<div class="composer"><div id="pv">${previewHTML(draft)}</div>
-  <div class="chips scroll">${[['+ Entrada', '+'], ['$', ' $'], ['USDT', ' usdt'], ['CAD', ' cad'], ['Pago móvil', ' pm'], ['Efectivo', ' efectivo'], ['Ayer', ' ayer']].map(([l, v]) => `<button class="chip" data-ins="${v}">${l}</button>`).join('')}<button class="chip" id="photoBtn" type="button">Foto</button><button class="chip" data-sheet="new">Formulario</button><input type="file" id="photoIn" accept="image/*" multiple hidden></div>
+  <div class="chips scroll">${[['+ Entrada', '+'], ['$', ' $'], ['USDT', ' usdt'], ['CAD', ' cad'], ['Pago móvil', ' pm'], ['Efectivo', ' efectivo'], ['Ayer', ' ayer']].map(([l, v]) => `<button class="chip" data-ins="${v}">${l}</button>`).join('')}<button class="chip" id="photoBtn" type="button">Foto</button><button class="chip" id="pasteBtn" type="button">Pegar</button><button class="chip" data-sheet="new">Formulario</button><input type="file" id="photoIn" accept="image/*" multiple hidden></div>
   <form class="in" id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="Ej: mercado 4.500 pm"><button class="send" aria-label="Guardar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>`;
   view.scrollTop = view.scrollHeight;
   const q = $('#q'), pv = $('#pv');
@@ -379,6 +379,40 @@ function renderRegistrar() {
     photoQueue = files; photoTotal = files.length;
     nextPhoto();
   };
+  const looksReceipt = t => /\n/.test(t.trim()) || t.length > 45 || /monto|referencia|recibiste|beneficiario|remitente|operaci[oó]n|comprobante|total/i.test(t);
+  function handlePastedText(text) {
+    text = String(text || '').trim(); if (!text) return false;
+    if (!looksReceipt(text)) return false;
+    const d = fromReceipt(text);
+    if (!d) { toast('No encontré el monto en lo que pegaste. Escríbelo tú.'); return true; }
+    d.foto.pasted = true; draft = d; q.value = '';
+    pv.innerHTML = previewHTML(draft); bind();
+    return true;
+  }
+  q.addEventListener('paste', e => {
+    const cd = e.clipboardData; if (!cd) return;
+    const files = [...(cd.files || [])].filter(f => /^image\//.test(f.type));
+    if (files.length) { e.preventDefault(); photoQueue = files; photoTotal = files.length; nextPhoto(); return; }
+    const text = cd.getData('text/plain');
+    if (text && looksReceipt(text)) { e.preventDefault(); handlePastedText(text); }
+  });
+  $('#pasteBtn').onclick = async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.read) {
+        const items = await navigator.clipboard.read();
+        for (const it of items) {
+          const imgType = it.types.find(t => t.startsWith('image/'));
+          if (imgType) { const blob = await it.getType(imgType); photoQueue = [new File([blob], 'pegado.png', { type: imgType })]; photoTotal = 1; nextPhoto(); return; }
+        }
+        for (const it of items) if (it.types.includes('text/plain')) { const txt = await (await it.getType('text/plain')).text(); if (!handlePastedText(txt)) { q.value = txt.replace(/\s+/g, ' ').trim(); q.dispatchEvent(new Event('input')); } return; }
+      } else if (navigator.clipboard && navigator.clipboard.readText) {
+        const txt = await navigator.clipboard.readText();
+        if (!handlePastedText(txt)) { q.value = txt.replace(/\s+/g, ' ').trim(); q.dispatchEvent(new Event('input')); }
+        return;
+      }
+      throw new Error('sin acceso');
+    } catch (e) { q.focus(); toast('Mantén el dedo en la caja de texto y toca "Pegar".'); }
+  };
   if (draft && draft.foto) bindQueue();
   else if (photoQueue.length && !draft) nextPhoto();
   $('#f').addEventListener('submit', async e => {
@@ -389,7 +423,7 @@ function renderRegistrar() {
     if (t.type === 'gasto' && !t.sub) t.sub = null;
     if (doLearn) learn(t.note, t.type, t.type === 'entrada' ? t.src : t.cat);
     if (!sessionLog.length) sessionLog = log.slice();
-    const fotoTxt = t.foto ? 'Foto: ' + t.note : '';
+    const fotoTxt = t.foto ? (t.foto.pasted ? 'Pegado: ' : 'Foto: ') + t.note : '';
     if (t.foto) t.foto = { tipo: t.foto.tipo, rif: t.foto.rif || null };
     sessionLog.push({ text: q.value || fotoTxt, tx: t });
     draft = null; q.value = '';
