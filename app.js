@@ -91,7 +91,7 @@ let photoQueue = [], photoTotal = 0, photoBusy = false;
 let pageBase = '';
 const PAGE_SEP = '\n----- otra página -----\n';
 const hasTotalLine = text => String(text || '').split('\n').some(l => { const n = norm(l); return /\btotal\b/.test(n) && !/sub\s*-?\s*total/.test(n); });
-let route = 'inicio', movFilter = 'todos', movAcct = null, period = 'mes', pOffset = 0, rFrom = '', rTo = '', draft = null, sessionLog = [];
+let route = 'inicio', movFilter = 'todos', movAcct = null, period = 'mes', pOffset = 0, rFrom = '', rTo = '', draft = null, sessionLog = [], lastSaved = null;
 
 /* ================= Utilidades ================= */
 const $ = s => document.querySelector(s);
@@ -459,14 +459,16 @@ function previewHTML(p) {
   ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => partName(x.cat || p.cat, x.sub) + ' ' + money(x.amt, p.cur)).join(' · '))}${(() => { const sum = p.items.reduce((s, i) => s + i.amt, 0); return Math.abs(sum - p.amt) <= 1 ? '' : sum < p.amt ? ` <span>(los productos suman ${money(sum, p.cur)}; el IVA y otros cargos se reparten entre ellos)</span>` : ` <span style="color:var(--out)">(los productos suman ${money(sum, p.cur)}, más que el total; se reparte el total)</span>`; })()}</summary>
     ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Categoría de ${esc(it.desc)}">${catSubOptions(it.cat || p.cat, it.sub)}</select></div>`).join('')}</details>` : ''}
   ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
-  <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
+  <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}
+  <button class="btn accent" id="psave" type="button">✓ ${p.match ? 'Guardar y unir con el que ya tenías' : p.type === 'entrada' ? 'Guardar entrada' : p.type === 'cambio' ? 'Guardar cambio' : 'Guardar gasto'}</button></div>`;
 }
 function renderRegistrar() {
   const log = sessionLog.length ? sessionLog : sorted().filter(t => t.date === today()).slice(0, 4).reverse().map(t => ({ text: t.raw || t.note, tx: t }));
   view.innerHTML = `<div class="hello"><div style="flex:1"><small>Escribe como en tu chat</small><h2>Registrar</h2></div>${rateBadge()}</div>
   <div class="chat">${log.length ? log.map(e => { const i = txInfo(e.tx); return `<div class="bubble">${esc(e.text)}</div><button class="reg" ${e.tx.id ? `data-edit="${e.tx.id}"` : ''}><div class="ico" style="background:${i.c}">${esc(i.ic)}</div><span><b class="num">${e.tx.type === 'entrada' ? '+' : '−'}${money(e.tx.amt, e.tx.cur)}</b> · ${esc(i.sub)}</span></button>`; }).join('')
       : `<div class="empty">Escribe abajo un gasto o una entrada.<br>Si no dices moneda, se toma como bolívares.<br>Pon <b>+</b> al inicio para una entrada.</div>`}</div>`;
-  slot.innerHTML = `<div class="composer"><div id="pv">${previewHTML(draft)}</div>
+  const savedHTML = () => lastSaved ? `<div class="banner" style="margin:0 0 8px"><b style="color:var(--in)">✓ Listo, guardado.</b> ${esc(lastSaved)}<div class="line" style="margin-top:6px"><button class="pill" data-go="movs" type="button">Verlo en Movimientos</button></div></div>` : '';
+  slot.innerHTML = `<div class="composer"><div id="pv">${draft ? previewHTML(draft) : savedHTML() + previewHTML(null)}</div>
   <div class="chips scroll">${[['+ Entrada', '+'], ['$', ' $'], ['USDT', ' usdt'], ['CAD', ' cad'], ['Pago móvil', ' pm'], ['Efectivo', ' efectivo'], ['Ayer', ' ayer']].map(([l, v]) => `<button class="chip" data-ins="${v}">${l}</button>`).join('')}<button class="chip" id="photoBtn" type="button">Foto</button><button class="chip" id="pasteBtn" type="button">Pegar</button><button class="chip" data-sheet="new">Formulario</button><input type="file" id="photoIn" accept="image/*" multiple hidden></div>
   <form class="in" id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="Ej: mercado 4.500 pm"><button class="send" aria-label="Guardar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>`;
   view.scrollTop = view.scrollHeight;
@@ -484,6 +486,7 @@ function renderRegistrar() {
       else [ic, is] = sel.value.split('|');
       if (ic) { Object.assign(it, { cat: ic, sub: is || null }); learnItem(it); }
       draft.cat = mainCat(draft.items); const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
+    const sv = $('#psave'); if (sv) sv.onclick = () => $('#f').requestSubmit();
     const ap = $('#paddpage'); if (ap) ap.onclick = () => { pageBase = draft.foto.text; toast('Elige la foto de la otra página'); $('#photoIn').click(); };
     const pp = $('#ppastepage'); if (pp) pp.onclick = () => { pageBase = draft.foto.text; pasteClip(); };
     const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
@@ -492,7 +495,7 @@ function renderRegistrar() {
     const pe = $('#pedit'); if (pe) pe.onclick = () => { const d = { ...draft }; delete d._learn; delete d.foto; if (d.items) { d.split = splitOf(d.items, d.amt); d.nItems = d.items.length; } delete d.items; delete d.match; movSheet(d); draft = null; };
     if (tb) tb.onclick = () => { draft.type = draft.type === 'entrada' ? 'gasto' : 'entrada'; draft.cat = draft.cat || 'otros'; draft.src = draft.src || Object.keys(S.srcs)[0]; pv.innerHTML = previewHTML(draft); bind(); };
   };
-  q.addEventListener('input', () => { draft = parse(q.value); pv.innerHTML = previewHTML(draft); bind(); });
+  q.addEventListener('input', () => { lastSaved = null; draft = parse(q.value); pv.innerHTML = previewHTML(draft); bind(); });
   slot.querySelectorAll('[data-ins]').forEach(b => b.onclick = () => { const v = b.dataset.ins; q.value = v === '+' ? ('+' + q.value.replace(/^\+/, '')) : (q.value + v); q.dispatchEvent(new Event('input')); q.focus(); });
   $('#photoBtn').onclick = () => $('#photoIn').click();
   $('#photoIn').onchange = () => {
@@ -553,6 +556,7 @@ function renderRegistrar() {
     if (doLearn) learn(t.note, t.type, t.type === 'entrada' ? t.src : t.cat);
     if (!sessionLog.length) sessionLog = log.slice();
     const fotoTxt = t.foto ? (t.foto.pasted ? 'Pegado: ' : 'Foto: ') + t.note : '';
+    const conPago = !!(t.foto && t.foto.pago);
     if (t.foto) t.foto = { tipo: t.foto.tipo, rif: t.foto.rif || null };
     if (t.items) { t.split = splitOf(t.items, t.amt); t.nItems = t.items.length; }
     delete t.items;
@@ -566,15 +570,35 @@ function renderRegistrar() {
       if (t.ref && !ex.ref) { Object.assign(upd, { ref: t.ref, acct: t.acct, cur: t.cur, method: t.method, amt: t.amt, date: t.date, rate: t.rate, cad: t.cad }); if (generic(upd.note || ex.note) && !generic(t.note)) upd.note = t.note; }
       sessionLog.push({ text: (fotoTxt || q.value) + ' (unido)', tx: { ...ex, ...upd } });
       store.updateMov(ex.id, upd).catch(err => toast('No se pudo guardar: ' + err.message));
-      toast('Unido con el gasto que ya tenías: ' + money(ex.amt, ex.cur));
+      const nx = { ...ex, ...upd };
+      lastSaved = `${nx.note || 'Gasto'} · ${money(nx.amt, nx.cur)} · ${dlabel(nx.date)} · unido con lo que ya tenías${nx.ref ? ' (pago Ref ' + nx.ref + ')' : ''}, cuenta una sola vez.`;
+      toast('✓ Guardado y unido');
     } else {
       sessionLog.push({ text: q.value || fotoTxt, tx: t });
       store.addMov(t).catch(err => toast('No se pudo guardar: ' + err.message));
-      toast((t.type === 'entrada' ? 'Entrada' : 'Gasto') + ' guardado: ' + money(t.amt, t.cur));
+      lastSaved = `${t.type === 'entrada' ? 'Entrada' : 'Gasto'}: ${t.note || ''} · ${money(t.amt, t.cur)} · ${dlabel(t.date)}${t.split ? ' · ' + t.nItems + ' productos' : ''}${t.ref ? ' · Ref ' + t.ref : ''}${conPago ? ' · factura y pago móvil juntos' : ''}.`;
+      toast('✓ ' + (t.type === 'entrada' ? 'Entrada' : 'Gasto') + ' guardado');
     }
     renderRegistrar(); if (!photoQueue.length) $('#q').focus();
   });
   bind();
+  // Con la factura en pantalla, se lee ya la siguiente foto: si es su pago móvil, se une sin pasos extra.
+  async function peekPago() {
+    const nf = photoQueue[0], inv = draft;
+    try {
+      const { leerFoto } = await import('./ocr.js');
+      if (!nf._text) nf._text = await leerFoto(nf, () => {});
+      if (draft !== inv || photoQueue[0] !== nf) return;
+      const pm = fromReceipt(nf._text), comb = attachPago(inv, pm);
+      if (!comb) return;
+      photoQueue.shift(); draft = comb;
+      const lbl = photoTotal > 1 ? `Fotos ${photoTotal - photoQueue.length - 1} y ${photoTotal - photoQueue.length} de ${photoTotal}` : '';
+      const skipBtn = `<button class="pill" id="pskip" type="button">${photoQueue.length ? 'Saltar' : 'Descartar'}</button>`;
+      pv.innerHTML = `<div class="line" style="margin-bottom:6px">${lbl ? `<span class="pill">${lbl}</span>` : ''}${skipBtn}</div>` + previewHTML(draft);
+      bind(); bindQueue();
+      toast('Pago móvil unido a la factura');
+    } catch (e) { /* si falla, la foto se lee luego de la forma normal */ }
+  }
   function queueLabel() { return photoTotal > 1 ? `Foto ${photoTotal - photoQueue.length} de ${photoTotal}` : ''; }
   function bindQueue() {
     const sk = $('#pskip'); if (sk) sk.onclick = () => { draft = null; pageBase = ''; if (photoQueue.length) nextPhoto(); else { photoTotal = 0; pv.innerHTML = previewHTML(null); } };
@@ -589,7 +613,7 @@ function renderRegistrar() {
     const skipBtn = `<button class="pill" id="pskip" type="button">${photoQueue.length ? 'Saltar esta foto' : 'Descartar'}</button>`;
     try {
       const { leerFoto } = await import('./ocr.js');
-      let text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
+      let text = file._text || await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
       let r0 = extraerRecibo(text);
       // La factura en pantalla todavía no tiene TOTAL: esta foto es su siguiente página.
       if (!pageBase && prev && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(prev.foto.text) && extraerItems(text).length) { pageBase = prev.foto.text; toast('La junto con la página anterior de la factura'); }
@@ -604,6 +628,7 @@ function renderRegistrar() {
       const dup = draft.ref && MOVS.find(m => m.ref && m.ref === draft.ref);
       pv.innerHTML = (lbl || dup ? `<div class="line" style="margin-bottom:6px">${lbl ? `<span class="pill">${lbl}</span>` : ''}${dup ? `<span class="pill" style="color:var(--out)">Ya anotaste esta referencia (${dshort(dup.date)})</span>` : ''}${skipBtn}</div>` : `<div class="line" style="margin-bottom:6px">${skipBtn}</div>`) + previewHTML(draft);
       bind(); bindQueue();
+      if (isInvoiceDraft(draft) && photoQueue.length) peekPago();
     } catch (err) { pv.innerHTML = previewHTML(null); toast('No se pudo leer la foto: ' + err.message); photoQueue = []; photoTotal = 0; }
   }
 }
@@ -834,7 +859,7 @@ function render() {
   ({ inicio: renderInicio, movs: renderMovs, registrar: renderRegistrar, reportes: renderReportes, ajustes: renderAjustes })[route]();
   document.querySelectorAll('#tabbar button').forEach(b => { if (b.dataset.go === route) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
 }
-function go(r) { if (document.activeElement) document.activeElement.blur(); route = r; if (r !== 'registrar') { sessionLog = []; draft = null; photoQueue = []; photoTotal = 0; pageBase = ''; } render(); if (r !== 'registrar') view.scrollTop = 0; }
+function go(r) { if (document.activeElement) document.activeElement.blur(); route = r; if (r !== 'registrar') { sessionLog = []; lastSaved = null; draft = null; photoQueue = []; photoTotal = 0; pageBase = ''; } render(); if (r !== 'registrar') view.scrollTop = 0; }
 
 document.addEventListener('click', e => {
   const el = e.target.closest('button,[data-go],[data-catdet]'); if (!el) return;
