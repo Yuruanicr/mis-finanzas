@@ -46,6 +46,28 @@ const subId = n => norm(n).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const subsOf = cat => (S.cats[cat] && S.cats[cat].subs) || [];
 const subName = (cat, sid) => { const x = subsOf(cat).find(z => subId(z.n) === sid); return x ? x.n : ''; };
 const kwHit = (s, w) => { w = norm(w); return w && (s.includes(w) || (w.length > 4 && s.includes(w.replace(/(es|s)$/, '')))); };
+// Palabras extra para reconocer productos de una factura (no se guardan en Ajustes).
+const ITEM_KW = {
+  hogar: ['lavaplatos', 'lava platos', 'lavaloza', 'jabon en polvo', 'jabon liquido', 'cloro', 'desinfectante', 'suavizante', 'papel higienico', 'servilleta', 'esponja', 'bolsa', 'limpiador', 'ambientador', 'insecticida', 'escoba', 'coleto', 'detergente', 'papel aluminio', 'fosforo', 'bombillo', 'pila'],
+  personal: ['champu', 'shampoo', 'acondicionador', 'crema dental', 'pasta dental', 'cepillo dental', 'desodorante', 'toalla sanitaria', 'toallas sanitarias', 'afeitar', 'jabon de bano', 'jabon de tocador'],
+  salud: ['acetaminofen', 'ibuprofeno', 'vitamina', 'alcohol', 'curita'],
+};
+// ¿A qué categoría va un producto? Primero por los detalles (Charcutería, Queso…), luego por las palabras de cada categoría.
+function itemCat(desc, def) {
+  const s = norm(desc);
+  if (def && def !== 'otros' && findSub(def, s)) return def;
+  for (const k of Object.keys(S.cats)) if (findSub(k, s)) return k;
+  for (const [k, c] of Object.entries(S.cats)) if (k !== 'otros' && [...(ITEM_KW[k] || []), c.n, ...(c.k || [])].some(w => w && kwHit(s, w))) return k;
+  return def || 'otros';
+}
+// La categoría donde va la mayor parte de la factura.
+function mainCat(items) { const by = {}; items.forEach(it => by[it.cat] = (by[it.cat] || 0) + it.amt); return Object.entries(by).sort((a, b) => b[1] - a[1])[0][0]; }
+// Partes de un gasto [{ cat, sub, f }] (f = fracción del monto). Una factura desglosada puede repartirse en varias categorías.
+function partsOf(t) {
+  if (t.split && t.split.length && t.amt) return t.split.map(x => ({ cat: x.cat || t.cat, sub: x.sub || null, f: x.amt / t.amt }));
+  return [{ cat: t.cat, sub: t.sub || null, f: 1 }];
+}
+const partName = (cat, sub) => catOf(cat).n + (sub ? ' › ' + (subName(cat, sub) || sub) : '');
 function findSub(cat, s) { const x = subsOf(cat).find(z => [z.n, ...(z.k || [])].some(w => kwHit(s, w))); return x ? subId(x.n) : null; }
 const METHODS = { pm: 'Pago móvil', transf: 'Transferencia', efectivo: 'Efectivo', punto: 'Tarjeta / punto', zelle: 'Zelle', cripto: 'Cripto' };
 const CURS = ['Bs', 'USD', 'USDT', 'CAD'];
@@ -207,13 +229,21 @@ function fromReceipt(text) {
     const items = extraerItems(text).filter(it => it.amt < d.amt * 1.05);
     if (items.length >= 2) {
       // si los productos no dicen la categoría, se mira cuál tiene más detalles reconocidos
-      if (!subsOf(d.cat).length || d.cat === 'otros') { let best = null, bn = 0; for (const k of Object.keys(S.cats)) { const n = items.filter(it => findSub(k, norm(it.desc))).length; if (n > bn) { bn = n; best = k; } } if (best) d.cat = best; }
-      d.items = items.map(it => ({ ...it, sub: findSub(d.cat, norm(it.desc)) }));
+      const def = d.cat;
+      d.items = items.map(it => { const cat = itemCat(it.desc, def); return { ...it, cat, sub: findSub(cat, norm(it.desc)) }; });
+      d.cat = mainCat(d.items);
     }
   }
   d.match = findMatch(d);
   return d;
 }
+// Factura todavía sin guardar + su pago móvil (pegado después) = un solo gasto.
+function attachPago(inv, pm) {
+  if (!inv || !pm || !pm.foto || pm.foto.tipo !== 'pagomovil' || pm.type !== 'gasto' || pm.cur !== inv.cur) return null;
+  if (Math.abs(pm.amt - inv.amt) > Math.max(1, inv.amt * 0.03)) return null;
+  return { ...inv, ref: pm.ref || inv.ref, method: pm.method, acct: pm.acct, amt: pm.amt, date: pm.date, foto: { ...inv.foto, pago: true } };
+}
+const isInvoiceDraft = d => d && d.foto && d.type === 'gasto' && d.foto.tipo !== 'pagomovil';
 // ¿Ya hay un gasto guardado que parece el mismo (factura y pago móvil del mismo gasto)?
 function findMatch(d) {
   if (d.type !== 'gasto') return null;
@@ -227,8 +257,8 @@ function findMatch(d) {
 function splitOf(items, total) {
   const sum = items.reduce((s, it) => s + it.amt, 0); if (!sum) return null;
   const f = total / sum, by = {};
-  items.forEach(it => { const k = it.sub || ''; by[k] = (by[k] || 0) + it.amt * f; });
-  return Object.entries(by).map(([sub, amt]) => ({ sub: sub || null, amt: +amt.toFixed(2) }));
+  items.forEach(it => { const k = (it.cat || '') + '|' + (it.sub || ''); by[k] = (by[k] || 0) + it.amt * f; });
+  return Object.entries(by).map(([k, amt]) => { const [cat, sub] = k.split('|'); const o = { sub: sub || null, amt: +amt.toFixed(2) }; if (cat) o.cat = cat; return o; });
 }
 function stamp(m) {
   const r = rateFor(m.date) || {};
@@ -342,7 +372,7 @@ function renderReportes() {
   let cmp = '';
   if (pa) { const ps = sums(inRange(pa, pb)); if (ps.g > 0) { const d = (s.g - ps.g) / ps.g * 100; cmp = `<div class="d" style="color:${d > 0 ? 'var(--out)' : 'var(--in)'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d), 0)}% vs ${plbl}</div>`; } }
   const byCat = {}, byM = {}, bySrc = {}, byCur = {};
-  list.forEach(t => { const u = inBase(t); if (t.type === 'gasto') { byCat[t.cat] = (byCat[t.cat] || 0) + u; byM[t.method] = (byM[t.method] || 0) + u; byCur[t.cur] = (byCur[t.cur] || 0) + u; } if (t.type === 'entrada') bySrc[t.src] = (bySrc[t.src] || 0) + u; });
+  list.forEach(t => { const u = inBase(t); if (t.type === 'gasto') { partsOf(t).forEach(x => byCat[x.cat] = (byCat[x.cat] || 0) + u * x.f); byM[t.method] = (byM[t.method] || 0) + u; byCur[t.cur] = (byCur[t.cur] || 0) + u; } if (t.type === 'entrada') bySrc[t.src] = (bySrc[t.src] || 0) + u; });
   const cats = Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ l: catOf(k).n, v, c: catOf(k).c, k }));
   const bal = s.i - s.g;
   view.innerHTML = `<div class="hello"><h2>Reportes</h2><div class="seg" style="width:100px">${['USD', 'Bs'].map(k => `<button data-base="${k}" aria-pressed="${S.base === k}">${k === 'USD' ? '$' : 'Bs'}</button>`).join('')}</div></div>
@@ -395,11 +425,14 @@ async function mergeCats(from, into, newName) {
   const k = [...new Set([...(b.k || []), ...(a.k || []), norm(a.n)])];
   const cats = { ...S.cats, [into]: { ...b, n: newName || b.n, k, subs } }; delete cats[from];
   const learned = { ...S.learned }; for (const w in learned) if (learned[w] === from) learned[w] = into;
-  const moved = MOVS.filter(t => t.cat === from);
-  for (const t of moved) await store.updateMov(t.id, { cat: into });
+  const moved = MOVS.filter(t => t.cat === from || (t.split || []).some(x => x.cat === from));
+  for (const t of moved) { const u = { cat: t.cat === from ? into : t.cat }; if (t.split) u.split = t.split.map(x => x.cat === from ? { ...x, cat: into } : x); await store.updateMov(t.id, u); }
   S.cats = cats; S.learned = learned;
   await store.saveSettings(S);
   return moved.length;
+}
+function catSubOptions(cat, sub) {
+  return Object.entries(S.cats).map(([k, c]) => `<optgroup label="${esc(c.n)}"><option value="${k}|" ${k === cat && !sub ? 'selected' : ''}>${esc(c.n)}</option>${subsOf(k).map(z => `<option value="${k}|${subId(z.n)}" ${k === cat && subId(z.n) === sub ? 'selected' : ''}>${esc(c.n)} › ${esc(z.n)}</option>`).join('')}</optgroup>`).join('');
 }
 function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join('') + NEWOPT('sub'); }
 function previewHTML(p) {
@@ -412,10 +445,10 @@ function previewHTML(p) {
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${!isIn && !p.items ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
-  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span>${p.foto.pages > 1 ? `<span class="pill">${p.foto.pages} páginas juntas</span>` : ''}</div>
-  ${p.type === 'gasto' && p.foto.tipo !== 'pagomovil' ? `<div class="line"><button class="pill" id="paddpage" type="button">+ Agregar otra página de esta factura</button></div>` : ''}
-  ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => (x.sub ? subName(p.cat, x.sub) : 'Sin detalle') + ' ' + money(x.amt, p.cur)).join(' · '))}${Math.abs(p.items.reduce((s, i) => s + i.amt, 0) - p.amt) > 1 ? ` <span style="color:var(--out)">(suma de productos ${money(p.items.reduce((s, i) => s + i.amt, 0), p.cur)}; se reparte el total)</span>` : ''}</summary>
-    ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Detalle de ${esc(it.desc)}">${subOptions(p.cat, it.sub).replace(NEWOPT('sub'), '')}</select></div>`).join('')}</details>` : ''}
+  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : (p.items ? 'factura' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo])}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span>${p.foto.pages > 1 ? `<span class="pill">${p.foto.pages} páginas juntas</span>` : ''}${p.foto.pago ? `<span class="pill" style="color:var(--in)">Pago móvil unido</span>` : ''}</div>
+  ${p.type === 'gasto' && p.foto.tipo !== 'pagomovil' ? `<div class="line"><span class="hint" style="width:100%">¿La factura sigue en otra foto?</span><button class="pill" id="ppastepage" type="button">Pegar otra página</button><button class="pill" id="paddpage" type="button">Foto de otra página</button></div>` : ''}
+  ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => partName(x.cat || p.cat, x.sub) + ' ' + money(x.amt, p.cur)).join(' · '))}${(() => { const sum = p.items.reduce((s, i) => s + i.amt, 0); return Math.abs(sum - p.amt) <= 1 ? '' : sum < p.amt ? ` <span>(los productos suman ${money(sum, p.cur)}; el IVA y otros cargos se reparten entre ellos)</span>` : ` <span style="color:var(--out)">(los productos suman ${money(sum, p.cur)}, más que el total; se reparte el total)</span>`; })()}</summary>
+    ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Categoría de ${esc(it.desc)}">${catSubOptions(it.cat || p.cat, it.sub)}</select></div>`).join('')}</details>` : ''}
   ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
@@ -433,9 +466,10 @@ function renderRegistrar() {
     const c = $('#pcat'), ac = $('#pacct'), tb = $('#ptype');
     if (c) c.onchange = () => {
       if (c.value === '__new') { const id = addInline(draft.type === 'entrada' ? 'src' : 'cat'); if (id) { if (draft.type === 'entrada') draft.src = id; else { draft.cat = id; draft.sub = null; } draft._learn = true; } pv.innerHTML = previewHTML(draft); bind(); return; }
-      if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); if (draft.items) draft.items = draft.items.map(it => ({ ...it, sub: findSub(c.value, norm(it.desc)) })); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
-    pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => { draft.items[+sel.dataset.item].sub = sel.value || null; const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
+      if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); if (draft.items) { const old = draft.items.length ? mainCat(draft.items) : null; draft.items = draft.items.map(it => it.cat === old || !it.cat ? { ...it, cat: c.value, sub: findSub(c.value, norm(it.desc)) } : it); } } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
+    pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => { const [ic, is] = sel.value.split('|'); Object.assign(draft.items[+sel.dataset.item], { cat: ic, sub: is || null }); draft.cat = mainCat(draft.items); const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
     const ap = $('#paddpage'); if (ap) ap.onclick = () => { pageBase = draft.foto.text; toast('Elige la foto de la otra página'); $('#photoIn').click(); };
+    const pp = $('#ppastepage'); if (pp) pp.onclick = () => { pageBase = draft.foto.text; pasteClip(); };
     const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
     const ps = $('#psub'); if (ps) ps.onchange = () => { if (ps.value === '__new') { const id = addInline('sub', draft.cat); if (id) draft.sub = id; pv.innerHTML = previewHTML(draft); bind(); return; } draft.sub = ps.value || null; };
     if (ac) ac.onchange = () => { const a = acct(ac.value); draft.acct = a.id; draft.cur = a.cur; if (a.cur === 'USDT') draft.method = 'cripto'; else if (/efectivo/i.test(a.n)) draft.method = 'efectivo'; pv.innerHTML = previewHTML(draft); bind(); };
@@ -455,10 +489,15 @@ function renderRegistrar() {
   function handlePastedText(text) {
     text = String(text || '').trim(); if (!text) return false;
     if (!looksReceipt(text) && !pageBase) return false;
+    const prev = isInvoiceDraft(draft) ? draft : null;
+    const r0 = extraerRecibo(text);
+    if (!pageBase && prev && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(prev.foto.text) && extraerItems(text).length) { pageBase = prev.foto.text; toast('Lo junto con la página anterior de la factura'); }
     if (pageBase) { text = pageBase + PAGE_SEP + text; pageBase = ''; }
-    const d = fromReceipt(text);
+    let d = fromReceipt(text);
     if (!d) { toast('No encontré el monto en lo que pegaste. Escríbelo tú.'); return true; }
-    d.foto.pasted = true; draft = d; q.value = '';
+    d.foto.pasted = true;
+    const comb = attachPago(prev, d); if (comb) { d = comb; toast('Pago móvil unido a la factura'); }
+    draft = d; q.value = '';
     pv.innerHTML = previewHTML(draft); bind();
     return true;
   }
@@ -469,7 +508,8 @@ function renderRegistrar() {
     const text = cd.getData('text/plain');
     if (text && looksReceipt(text)) { e.preventDefault(); handlePastedText(text); }
   });
-  $('#pasteBtn').onclick = async () => {
+  $('#pasteBtn').onclick = () => pasteClip();
+  async function pasteClip() {
     try {
       if (navigator.clipboard && navigator.clipboard.read) {
         const items = await navigator.clipboard.read();
@@ -484,8 +524,8 @@ function renderRegistrar() {
         return;
       }
       throw new Error('sin acceso');
-    } catch (e) { q.focus(); toast('Mantén el dedo en la caja de texto y toca "Pegar".'); }
-  };
+    } catch (e) { pageBase = ''; q.focus(); toast('Mantén el dedo en la caja de texto y toca "Pegar".'); }
+  }
   if (draft && draft.foto) bindQueue();
   else if (photoQueue.length && !draft) nextPhoto();
   $('#f').addEventListener('submit', async e => {
@@ -526,6 +566,7 @@ function renderRegistrar() {
   async function nextPhoto() {
     const file = photoQueue.shift();
     if (!file) { photoTotal = 0; return; }
+    const prev = isInvoiceDraft(draft) ? draft : null;
     photoBusy = true;
     const lbl = queueLabel();
     pv.innerHTML = `<div class="preview"><b>Leyendo ${lbl ? lbl.toLowerCase() : 'la foto'}…</b><span class="hint" id="ocrp">La primera vez tarda un poco más.</span></div>`;
@@ -533,13 +574,16 @@ function renderRegistrar() {
     try {
       const { leerFoto } = await import('./ocr.js');
       let text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
-      if (pageBase) { text = pageBase + PAGE_SEP + text; pageBase = ''; }
+      let r0 = extraerRecibo(text);
+      // La factura en pantalla todavía no tiene TOTAL: esta foto es su siguiente página.
+      if (!pageBase && prev && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(prev.foto.text) && extraerItems(text).length) { pageBase = prev.foto.text; toast('La junto con la página anterior de la factura'); }
+      if (pageBase) { text = pageBase + PAGE_SEP + text; pageBase = ''; r0 = extraerRecibo(text); }
       // Página de factura sin TOTAL y quedan fotos: es continuación, se junta con la siguiente.
-      const r0 = extraerRecibo(text);
       if (photoQueue.length && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(text) && extraerItems(text).length) {
         pageBase = text; toast('Página leída. La junto con la siguiente foto.'); return nextPhoto();
       }
       draft = fromReceipt(text);
+      const comb = attachPago(prev, draft); if (comb) { draft = comb; toast('Pago móvil unido a la factura'); }
       if (!draft) { pv.innerHTML = `<div class="preview"><b>${lbl ? lbl + ': ' : ''}no encontré el monto.</b><span class="hint">Escríbelo abajo (ej: farmacia 1.250 pm) o salta esta foto.</span><div class="line">${skipBtn}</div><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; bindQueue(); return; }
       const dup = draft.ref && MOVS.find(m => m.ref && m.ref === draft.ref);
       pv.innerHTML = (lbl || dup ? `<div class="line" style="margin-bottom:6px">${lbl ? `<span class="pill">${lbl}</span>` : ''}${dup ? `<span class="pill" style="color:var(--out)">Ya anotaste esta referencia (${dshort(dup.date)})</span>` : ''}${skipBtn}</div>` : `<div class="line" style="margin-bottom:6px">${skipBtn}</div>`) + previewHTML(draft);
@@ -595,7 +639,7 @@ function movSheet(m) {
       ${t === 'gasto' ? `<div class="field"><label for="fSub">Detalle</label><select id="fSub">${subOptions(m.cat, m.sub)}</select></div>` : ''}`}
     <div class="field"><label for="fNote">Nota</label><input id="fNote" value="${esc(m.note)}" placeholder="${t === 'cambio' ? 'Ej: vendí dólares' : 'Ej: mercado de la semana'}"></div>
     ${m.ref ? `<p class="hint">Referencia: ${esc(m.ref)}</p>` : ''}
-    ${m.split ? `<p class="hint">Desglose de la factura: ${esc(m.split.map(x => (x.sub ? subName(m.cat, x.sub) : 'Sin detalle') + ' ' + money(x.amt, acct(m.acct).cur)).join(' · '))}</p>` : ''}
+    ${m.split ? `<p class="hint">Desglose de la factura: ${esc(m.split.map(x => partName(x.cat || m.cat, x.sub) + ' ' + money(x.amt, acct(m.acct).cur)).join(' · '))}</p>` : ''}
     ${m.rate ? `<p class="hint">Tasa guardada: ${fmt(m.rate)} Bs por dólar.</p>` : ''}
     <button class="btn accent" id="fSave">Guardar</button>
     ${isNew ? '' : `<button class="btn danger" id="fDel">Borrar</button>`}
@@ -650,13 +694,13 @@ function exitSheet() {
 }
 function catDetailSheet(cat) {
   const [a, b, , , lbl] = periodRange();
-  const list = inRange(a, b).filter(t => t.type === 'gasto' && t.cat === cat).sort((x, y) => y.date.localeCompare(x.date));
-  const total = list.reduce((s, t) => s + inBase(t), 0);
+  const share = t => partsOf(t).filter(x => x.cat === cat).reduce((s, x) => s + x.f, 0);
+  const list = inRange(a, b).filter(t => t.type === 'gasto' && share(t) > 0).sort((x, y) => y.date.localeCompare(x.date));
+  const total = list.reduce((s, t) => s + inBase(t) * share(t), 0);
   const bySub = {}; list.forEach(t => {
-    const parts = t.split && t.split.length ? t.split.map(x => ({ sub: x.sub, f: t.amt ? x.amt / t.amt : 0 })) : [{ sub: t.sub, f: 1 }];
-    parts.forEach(x => { const k = x.sub ? subName(cat, x.sub) || 'Sin detalle' : 'Sin detalle'; bySub[k] = (bySub[k] || 0) + inBase(t) * x.f; });
+    partsOf(t).filter(x => x.cat === cat).forEach(x => { const k = x.sub ? subName(cat, x.sub) || 'Sin detalle' : 'Sin detalle'; bySub[k] = (bySub[k] || 0) + inBase(t) * x.f; });
   });
-  const byNote = {}; list.forEach(t => { const k = (t.note || '').trim() || 'Sin nota'; byNote[k] = (byNote[k] || 0) + inBase(t); });
+  const byNote = {}; list.forEach(t => { const k = (t.note || '').trim() || 'Sin nota'; byNote[k] = (byNote[k] || 0) + inBase(t) * share(t); });
   const c = catOf(cat);
   const hasSubs = subsOf(cat).length > 0;
   openSheet(`<h3>${esc(c.n)}</h3><p class="hint">${esc(lbl)} · ${list.length} gastos · total ${showBase(total)}</p>
@@ -682,7 +726,7 @@ function listSheet(kind, id) {
   const coll = kind === 'cat' ? S.cats : kind === 'src' ? S.srcs : null;
   const isNew = id === 'new';
   const it = isAcct ? (isNew ? { n: '', cur: 'USD', ini: 0, k: [] } : S.accounts.find(a => a.id === id)) : (isNew ? { n: '', c: PALETTE[Object.keys(coll).length % PALETTE.length], k: [] } : coll[id]);
-  const used = !isNew && MOVS.some(t => isAcct ? (t.acct === id || t.to === id) : kind === 'cat' ? t.cat === id : t.src === id);
+  const used = !isNew && MOVS.some(t => isAcct ? (t.acct === id || t.to === id) : kind === 'cat' ? (t.cat === id || (t.split || []).some(x => x.cat === id)) : t.src === id);
   const title = { acct: 'cuenta', cat: 'categoría', src: 'fuente de ingreso' }[kind];
   openSheet(`<h3>${isNew ? 'Nueva ' + title : 'Editar ' + title}</h3>
     <div class="field"><label for="lN">Nombre</label><input id="lN" value="${esc(it.n)}"></div>
@@ -744,7 +788,7 @@ async function exportExcel(scope) {
     Fecha: t.date, Referencia: t.ref || '', Tipo: t.type === 'gasto' ? 'Gasto' : t.type === 'entrada' ? 'Entrada' : 'Cambio', Descripción: t.note,
     'Categoría / Fuente': t.type === 'gasto' ? catOf(t.cat).n : t.type === 'entrada' ? srcOf(t.src).n : '',
     Subcategoría: t.type === 'gasto' && t.sub ? subName(t.cat, t.sub) : '',
-    Desglose: t.split && t.split.length ? t.split.map(x => (x.sub ? subName(t.cat, x.sub) : 'Sin detalle') + ' ' + x.amt).join('; ') : '',
+    Desglose: t.split && t.split.length ? t.split.map(x => partName(x.cat || t.cat, x.sub) + ' ' + x.amt).join('; ') : '',
     Cuenta: acct(t.acct).n, 'Cuenta destino': t.type === 'cambio' ? acct(t.to).n : '', Método: METHODS[t.method] || '',
     Monto: t.type === 'gasto' ? -t.amt : t.type === 'entrada' ? t.amt : -t.amt, Moneda: t.cur,
     'Monto que entra': t.type === 'cambio' ? t.toAmt : '', 'Tasa Bs/$': bsRate(t) ? +bsRate(t).toFixed(2) : '',
@@ -752,7 +796,7 @@ async function exportExcel(scope) {
   }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Movimientos');
-  const byCat = {}; list.filter(t => t.type === 'gasto').forEach(t => byCat[t.cat] = (byCat[t.cat] || 0) + toUSD(t));
+  const byCat = {}; list.filter(t => t.type === 'gasto').forEach(t => partsOf(t).forEach(x => byCat[x.cat] = (byCat[x.cat] || 0) + toUSD(t) * x.f));
   const bySrc = {}; list.filter(t => t.type === 'entrada').forEach(t => bySrc[t.src] = (bySrc[t.src] || 0) + toUSD(t));
   const sum = [...Object.entries(bySrc).map(([k, v]) => ({ Tipo: 'Entrada', Concepto: srcOf(k).n, 'Total $': +v.toFixed(2) })), ...Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ Tipo: 'Gasto', Concepto: catOf(k).n, 'Total $': +v.toFixed(2) }))];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum), 'Resumen');

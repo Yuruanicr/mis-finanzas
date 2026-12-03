@@ -59,8 +59,15 @@ function monto(lines, tipo) {
       // número en la misma línea, o en la siguiente si la etiqueta va sola
       const src = [lines[i], lines[i + 1] || ''];
       for (const s of src) {
-        const ms = [...s.matchAll(new RegExp(NUM, 'g'))].map(x => x[1]).filter(x => !/^\d{5,}$/.test(x.replace(/[.,\s]/g, '')) || /[.,]\d{2}$/.test(x));
-        if (ms.length) { const v = aNumero(ms[ms.length - 1]); if (v && (!best || (tipo !== 'pagomovil' && v > best.v))) best = { v, cur: moneda(lines[i]) || moneda(s) }; break; }
+        const all = [...s.matchAll(new RegExp(NUM, 'g'))].filter(x => !/^\d{5,}$/.test(x[1].replace(/[.,\s]/g, '')) || /[.,]\d{2}$/.test(x[1]));
+        if (all.length) {
+          const last = all[all.length - 1], v = aNumero(last[1]);
+          // la moneda que está pegada al número; si la línea tiene varios montos, el "$" de otro no cuenta
+          const near = moneda(s.slice(Math.max(0, last.index - 5), last.index) + ' ' + s.slice(last.index + last[1].length, last.index + last[1].length + 4));
+          const cur = near || (all.length === 1 ? moneda(lines[i]) || moneda(s) : null);
+          if (v && (!best || (tipo !== 'pagomovil' && v > best.v))) best = { v, cur };
+          break;
+        }
       }
     });
     return best;
@@ -78,6 +85,13 @@ function negocio(lines, tipo) {
       if (/^(beneficiario|destinatario|receptor|comercio)\s*:?$/.test(l) && lines[i + 1] && /[a-z]{3}/i.test(lines[i + 1])) return limpia(lines[i + 1]);
     }
     return null;
+  }
+  const BIZ = /\b(tienda|automercado|supermercado|mercado|farmacia|panaderia|charcuteria|carniceria|bodega|abasto|comercial|inversiones|distribuidora|ferreteria|licoreria|frigorifico|c\.\s?a\.?|s\.\s?a\.?)\b/;
+  for (const raw of lines.slice(0, 12)) {
+    const l = plain(raw);
+    if (!BIZ.test(l)) continue;
+    const parts = raw.split(/\s{3,}|\|/).map(x => x.replace(/^[^:]{1,20}:\s*[\d\s]*\b[A-Z]?\b\s*/, '').trim()).filter(x => BIZ.test(plain(x)));
+    if (parts.length) return limpia(parts[0]);
   }
   const skip = /seniat|^rif|r\.i\.f|factura|ticket|fecha|hora|caja|cajero|cliente|direcci|telf|telefono|^av\.?|avenida|calle|local|nro|n°|serial|maquina|contribuyente|domicilio|sector|urb|edif|piso|estado|municipio|copia|original/;
   for (const raw of lines.slice(0, 8)) {
@@ -120,26 +134,46 @@ export function extraerRecibo(texto) {
   const cm = t.match(/(?:concepto|descripci[oó]n|motivo)\s*[:.]?\s*([^\n]{3,40})/i);
   return {
     tipo, entrada, fecha: fecha(t), negocio: neg, rif, monto: m ? m.v : null,
-    moneda: (m && m.cur) || (/\$|\busd\b/i.test(t) && !/\bbs\b/i.test(p) ? 'USD' : 'Bs'),
+    moneda: (m && m.cur) || (/soberano|bolivar|moneda\s*:?\s*bs/.test(p) ? 'Bs' : /\$|\busd\b/i.test(t) && !/\bbs\b/i.test(p) ? 'USD' : 'Bs'),
     referencia: ref, banco, concepto: cm ? limpia(cm[1]) : null,
   };
 }
 
 // Productos de una factura o ticket: [{ desc, amt }]. Se saltan totales, impuestos y pagos.
+// En facturas con columnas (Cant · Precio · Subtotal · Precio+IVA) se toma el subtotal de la línea.
 export function extraerItems(texto) {
-  const skip = /sub\s*-?\s*total|\btotal\b|\biva\b|i\.v\.a|\bbase\b|exento|exonerado|impuesto|igtf|cambio|vuelto|efectivo|tarjeta|debito|credito|pago movil|transferencia|redondeo|descuento|saldo|rif|fecha|hora|caja|factura|ticket|serial|telefono|cliente|cajero|items|art[ií]culos|cant\.?$/;
+  const skip = /sub\s*-?\s*total|\btotal\b|\biva\b|i\.v\.a|\bbase\b|exento|exonerado|impuesto|igtf|cambio|vuelto|efectivo|tarjeta|debito|credito|pago movil|transferencia|redondeo|descuento|saldo|limite|\brif\b|fecha|hora|caja|factura|ticket|serial|telefono|cliente|cajero|items|art[ií]culos|direcci|deposito|moneda|balanza|observaci|precio|cant\.?\s*und|codigo|descripci/;
   const out = [];
   for (const raw of String(texto || '').split('\n')) {
     const line = raw.trim();
-    const m = line.match(/^(.*?[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,}.*?)\s+(\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2}))\s*[A-Za-z$]{0,3}\s*$/);
-    if (!m) continue;
     const pl = plain(line);
-    if (skip.test(pl)) continue;
-    let desc = m[1].replace(/\b\d+(?:[.,]\d+)?\s*[xX*]\s*[\d.,]+\b/g, ' ').replace(/[|_*#=~"$]+/g, ' ').replace(/\s+/g, ' ').trim();
-    desc = desc.replace(/\s+\d+(?:[.,]\d+)?$/, '').trim();
-    const amt = aNumero(m[2]);
+    if (!/[a-zñ]{3,}/.test(pl) || skip.test(pl)) continue;
+    // la descripción es el último tramo con letras; los números de después son las columnas
+    const lt = line.search(/[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,}/);
+    const nm = /\d+(?:[.,]\d{3})*[.,]\d{2,3}(?!\d)/g; nm.lastIndex = lt; const fm = nm.exec(line);
+    if (!fm) continue; // sin un monto con decimales no es un producto
+    const cut = fm.index;
+    const dm = [line, line.slice(0, cut), line.slice(cut)];
+    const toks = [...dm[2].matchAll(/\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,3})?|\d+(?:[.,]\d{1,3})?/g)].map(x => x[0]);
+    if (!toks.length) continue;
+    const nums = toks.map(t => /^\d+[.,]\d{3}$/.test(t) && +t.split(/[.,]/)[0] < 10 ? parseFloat(t.replace(',', '.')) : aNumero(t));
+    let amt = null;
+    if (nums.length === 1) amt = nums[0];
+    else {
+      // cantidad × precio ≈ subtotal
+      for (let a = 0; a < nums.length && amt == null; a++) for (let b = a + 1; b < nums.length && amt == null; b++) for (let c = b + 1; c < nums.length; c++) {
+        const v = nums[a] * nums[b]; if (nums[c] > 0 && Math.abs(v - nums[c]) <= Math.max(0.05, nums[c] * 0.01)) { amt = nums[c]; break; }
+      }
+      // precio y subtotal iguales (cantidad 1)
+      if (amt == null) for (let a = 0; a + 1 < nums.length; a++) if (nums[a] > 0 && nums[a] === nums[a + 1]) { amt = nums[a]; break; }
+      // primero va la cantidad (0.535 o 2): el subtotal es el que sigue al precio
+      if (amt == null && nums.length >= 3 && (/^\d{1,2}[.,]\d{3}$/.test(toks[0]) || /^\d{1,2}$/.test(toks[0]))) amt = nums[2];
+      if (amt == null) amt = nums.length >= 4 ? nums[nums.length - 2] : nums[nums.length - 1];
+    }
+    let desc = dm[1].replace(/^(?:[A-Za-z]\s+)?[\d|\])\s]+/, '').replace(/^[^A-Za-zÁÉÍÓÚÑáéíóúñ]+/, '').replace(/\b\d+(?:[.,]\d+)?\s*[xX*]\s*[\d.,]*/g, ' ').replace(/[|_*#=~"$\]]+/g, ' ').replace(/\s+/g, ' ').trim();
+    desc = desc.replace(/\s+\d+$/, '').trim();
     if (!desc || desc.length < 3 || !amt || amt <= 0) continue;
-    out.push({ desc: desc.slice(0, 40), amt });
+    out.push({ desc: desc.slice(0, 40).trim(), amt });
   }
   return out;
 }
