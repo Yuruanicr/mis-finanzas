@@ -124,3 +124,22 @@ export function extraerRecibo(texto) {
     referencia: ref, banco, concepto: cm ? limpia(cm[1]) : null,
   };
 }
+
+// Productos de una factura o ticket: [{ desc, amt }]. Se saltan totales, impuestos y pagos.
+export function extraerItems(texto) {
+  const skip = /sub\s*-?\s*total|\btotal\b|\biva\b|i\.v\.a|\bbase\b|exento|exonerado|impuesto|igtf|cambio|vuelto|efectivo|tarjeta|debito|credito|pago movil|transferencia|redondeo|descuento|saldo|rif|fecha|hora|caja|factura|ticket|serial|telefono|cliente|cajero|items|art[ií]culos|cant\.?$/;
+  const out = [];
+  for (const raw of String(texto || '').split('\n')) {
+    const line = raw.trim();
+    const m = line.match(/^(.*?[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,}.*?)\s+(\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2}))\s*[A-Za-z$]{0,3}\s*$/);
+    if (!m) continue;
+    const pl = plain(line);
+    if (skip.test(pl)) continue;
+    let desc = m[1].replace(/\b\d+(?:[.,]\d+)?\s*[xX*]\s*[\d.,]+\b/g, ' ').replace(/[|_*#=~"$]+/g, ' ').replace(/\s+/g, ' ').trim();
+    desc = desc.replace(/\s+\d+(?:[.,]\d+)?$/, '').trim();
+    const amt = aNumero(m[2]);
+    if (!desc || desc.length < 3 || !amt || amt <= 0) continue;
+    out.push({ desc: desc.slice(0, 40), amt });
+  }
+  return out;
+}

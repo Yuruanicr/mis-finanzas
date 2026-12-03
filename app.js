@@ -1,5 +1,5 @@
 import { createStore } from './store.js';
-import { extraerRecibo } from './recibo.js';
+import { extraerRecibo, extraerItems } from './recibo.js';
 
 /* ================= Valores iniciales ================= */
 const DEFAULT_SETTINGS = {
@@ -198,7 +198,32 @@ function fromReceipt(text) {
   if (r.referencia) d.ref = r.referencia;
   d.raw = '';
   d.foto = { tipo: r.tipo, rif: r.rif, text };
+  if (d.type === 'gasto' && r.tipo !== 'pagomovil') {
+    const items = extraerItems(text).filter(it => it.amt < d.amt * 1.05);
+    if (items.length >= 2) {
+      // si los productos no dicen la categoría, se mira cuál tiene más detalles reconocidos
+      if (!subsOf(d.cat).length || d.cat === 'otros') { let best = null, bn = 0; for (const k of Object.keys(S.cats)) { const n = items.filter(it => findSub(k, norm(it.desc))).length; if (n > bn) { bn = n; best = k; } } if (best) d.cat = best; }
+      d.items = items.map(it => ({ ...it, sub: findSub(d.cat, norm(it.desc)) }));
+    }
+  }
+  d.match = findMatch(d);
   return d;
+}
+// ¿Ya hay un gasto guardado que parece el mismo (factura y pago móvil del mismo gasto)?
+function findMatch(d) {
+  if (d.type !== 'gasto') return null;
+  const isPago = d.foto && d.foto.tipo === 'pagomovil';
+  const c = MOVS.filter(m => m.type === 'gasto' && m.cur === d.cur && Math.abs(m.amt - d.amt) <= Math.max(1, d.amt * 0.03)
+    && Math.abs((new Date(m.date) - new Date(d.date)) / 864e5) <= 3
+    && (isPago ? (m.split && !m.ref) : (!m.split && !(d.ref && m.ref === d.ref))));
+  c.sort((x, y) => Math.abs(x.amt - d.amt) - Math.abs(y.amt - d.amt));
+  return c[0] ? c[0].id : null;
+}
+function splitOf(items, total) {
+  const sum = items.reduce((s, it) => s + it.amt, 0); if (!sum) return null;
+  const f = total / sum, by = {};
+  items.forEach(it => { const k = it.sub || ''; by[k] = (by[k] || 0) + it.amt * f; });
+  return Object.entries(by).map(([sub, amt]) => ({ sub: sub || null, amt: +amt.toFixed(2) }));
 }
 function stamp(m) {
   const r = rateFor(m.date) || {};
@@ -209,7 +234,7 @@ function stamp(m) {
 function txInfo(t) {
   if (t.type === 'entrada') { const s = srcOf(t.src); return { title: t.note || s.n, sub: s.n + ' · ' + acct(t.acct).n, c: s.c, ic: '+' }; }
   if (t.type === 'cambio') { const to = acct(t.to); return { title: t.note || 'Cambio', sub: acct(t.acct).n + ' → ' + to.n + ' · ' + money(t.toAmt, to.cur), c: '#5E6B64', ic: '⇄' }; }
-  const c = catOf(t.cat); const sn = t.sub ? subName(t.cat, t.sub) : ''; return { title: t.note || c.n, sub: c.n + (sn ? ' › ' + sn : '') + ' · ' + (METHODS[t.method] || '') + ' · ' + acct(t.acct).n, c: c.c, ic: initials(c.n) };
+  const c = catOf(t.cat); const sn = t.split && t.split.length ? (t.nItems ? t.nItems + ' productos' : 'desglosado') : t.sub ? subName(t.cat, t.sub) : ''; return { title: t.note || c.n, sub: c.n + (sn ? ' › ' + sn : '') + ' · ' + (METHODS[t.method] || '') + ' · ' + acct(t.acct).n, c: c.c, ic: initials(c.n) };
 }
 function txRow(t) {
   const i = txInfo(t), sign = t.type === 'entrada' ? '+' : t.type === 'cambio' ? '' : '−';
@@ -381,8 +406,11 @@ function previewHTML(p) {
   const pu = toUSD(stamp(p)); const eq = p.cur !== 'USD' && pu ? `<span class="hint num">≈ $${fmt(pu)}</span>` : '';
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
-  ${!isIn ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
+  ${!isIn && !p.items ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
   ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
+  ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => (x.sub ? subName(p.cat, x.sub) : 'Sin detalle') + ' ' + money(x.amt, p.cur)).join(' · '))}${Math.abs(p.items.reduce((s, i) => s + i.amt, 0) - p.amt) > 1 ? ` <span style="color:var(--out)">(suma de productos ${money(p.items.reduce((s, i) => s + i.amt, 0), p.cur)}; se reparte el total)</span>` : ''}</summary>
+    ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Detalle de ${esc(it.desc)}">${subOptions(p.cat, it.sub).replace(NEWOPT('sub'), '')}</select></div>`).join('')}</details>` : ''}
+  ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
 function renderRegistrar() {
@@ -399,10 +427,12 @@ function renderRegistrar() {
     const c = $('#pcat'), ac = $('#pacct'), tb = $('#ptype');
     if (c) c.onchange = () => {
       if (c.value === '__new') { const id = addInline(draft.type === 'entrada' ? 'src' : 'cat'); if (id) { if (draft.type === 'entrada') draft.src = id; else { draft.cat = id; draft.sub = null; } draft._learn = true; } pv.innerHTML = previewHTML(draft); bind(); return; }
-      if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
+      if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); if (draft.items) draft.items = draft.items.map(it => ({ ...it, sub: findSub(c.value, norm(it.desc)) })); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
+    pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => { draft.items[+sel.dataset.item].sub = sel.value || null; const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
+    const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
     const ps = $('#psub'); if (ps) ps.onchange = () => { if (ps.value === '__new') { const id = addInline('sub', draft.cat); if (id) draft.sub = id; pv.innerHTML = previewHTML(draft); bind(); return; } draft.sub = ps.value || null; };
     if (ac) ac.onchange = () => { const a = acct(ac.value); draft.acct = a.id; draft.cur = a.cur; if (a.cur === 'USDT') draft.method = 'cripto'; else if (/efectivo/i.test(a.n)) draft.method = 'efectivo'; pv.innerHTML = previewHTML(draft); bind(); };
-    const pe = $('#pedit'); if (pe) pe.onclick = () => { const d = { ...draft }; delete d._learn; delete d.foto; movSheet(d); draft = null; };
+    const pe = $('#pedit'); if (pe) pe.onclick = () => { const d = { ...draft }; delete d._learn; delete d.foto; if (d.items) { d.split = splitOf(d.items, d.amt); d.nItems = d.items.length; } delete d.items; delete d.match; movSheet(d); draft = null; };
     if (tb) tb.onclick = () => { draft.type = draft.type === 'entrada' ? 'gasto' : 'entrada'; draft.cat = draft.cat || 'otros'; draft.src = draft.src || Object.keys(S.srcs)[0]; pv.innerHTML = previewHTML(draft); bind(); };
   };
   q.addEventListener('input', () => { draft = parse(q.value); pv.innerHTML = previewHTML(draft); bind(); });
@@ -460,10 +490,24 @@ function renderRegistrar() {
     if (!sessionLog.length) sessionLog = log.slice();
     const fotoTxt = t.foto ? (t.foto.pasted ? 'Pegado: ' : 'Foto: ') + t.note : '';
     if (t.foto) t.foto = { tipo: t.foto.tipo, rif: t.foto.rif || null };
-    sessionLog.push({ text: q.value || fotoTxt, tx: t });
+    if (t.items) { t.split = splitOf(t.items, t.amt); t.nItems = t.items.length; }
+    delete t.items;
+    const matchId = t.match; delete t.match;
+    const ex = matchId && MOVS.find(x => x.id === matchId);
     draft = null; q.value = '';
-    store.addMov(t).catch(err => toast('No se pudo guardar: ' + err.message));
-    toast((t.type === 'entrada' ? 'Entrada' : 'Gasto') + ' guardado: ' + money(t.amt, t.cur));
+    if (ex) {
+      const upd = {};
+      const generic = n => !n || /^(pago m[oó]vil|factura|ticket)$/i.test(n.trim());
+      if (t.split) { upd.split = t.split; upd.nItems = t.nItems; upd.cat = t.cat; upd.sub = null; if (generic(ex.note)) upd.note = t.note; if (t.foto && t.foto.rif) upd.rif = t.foto.rif; }
+      if (t.ref && !ex.ref) { Object.assign(upd, { ref: t.ref, acct: t.acct, cur: t.cur, method: t.method, amt: t.amt, date: t.date, rate: t.rate, cad: t.cad }); if (generic(upd.note || ex.note) && !generic(t.note)) upd.note = t.note; }
+      sessionLog.push({ text: (fotoTxt || q.value) + ' (unido)', tx: { ...ex, ...upd } });
+      store.updateMov(ex.id, upd).catch(err => toast('No se pudo guardar: ' + err.message));
+      toast('Unido con el gasto que ya tenías: ' + money(ex.amt, ex.cur));
+    } else {
+      sessionLog.push({ text: q.value || fotoTxt, tx: t });
+      store.addMov(t).catch(err => toast('No se pudo guardar: ' + err.message));
+      toast((t.type === 'entrada' ? 'Entrada' : 'Gasto') + ' guardado: ' + money(t.amt, t.cur));
+    }
     renderRegistrar(); if (!photoQueue.length) $('#q').focus();
   });
   bind();
@@ -537,6 +581,7 @@ function movSheet(m) {
       ${t === 'gasto' ? `<div class="field"><label for="fSub">Detalle</label><select id="fSub">${subOptions(m.cat, m.sub)}</select></div>` : ''}`}
     <div class="field"><label for="fNote">Nota</label><input id="fNote" value="${esc(m.note)}" placeholder="${t === 'cambio' ? 'Ej: vendí dólares' : 'Ej: mercado de la semana'}"></div>
     ${m.ref ? `<p class="hint">Referencia: ${esc(m.ref)}</p>` : ''}
+    ${m.split ? `<p class="hint">Desglose de la factura: ${esc(m.split.map(x => (x.sub ? subName(m.cat, x.sub) : 'Sin detalle') + ' ' + money(x.amt, acct(m.acct).cur)).join(' · '))}</p>` : ''}
     ${m.rate ? `<p class="hint">Tasa guardada: ${fmt(m.rate)} Bs por dólar.</p>` : ''}
     <button class="btn accent" id="fSave">Guardar</button>
     ${isNew ? '' : `<button class="btn danger" id="fDel">Borrar</button>`}
@@ -559,6 +604,7 @@ function movSheet(m) {
       else { out.method = m.method; if (m.type === 'entrada') out.src = m.src; else { out.cat = m.cat; out.sub = m.sub || null; } }
       if (m.raw) out.raw = m.raw;
       if (m.ref) out.ref = m.ref;
+      if (m.split && out.type === 'gasto' && out.cat === m.cat) { const old = m.split.reduce((s, x) => s + x.amt, 0) || 1; out.split = m.split.map(x => ({ ...x, amt: +(x.amt * out.amt / old).toFixed(2) })); out.nItems = m.nItems || null; } else if (!isNew) out.split = null;
       const r = rateFor(out.date) || {};
       out.rate = (m.date === out.date && m.rate) ? m.rate : (r.bs || null);
       out.cad = (m.date === out.date && m.cad) ? m.cad : (r.cad || 0.72);
@@ -592,7 +638,10 @@ function catDetailSheet(cat) {
   const [a, b, , , lbl] = periodRange();
   const list = inRange(a, b).filter(t => t.type === 'gasto' && t.cat === cat).sort((x, y) => y.date.localeCompare(x.date));
   const total = list.reduce((s, t) => s + inBase(t), 0);
-  const bySub = {}; list.forEach(t => { const k = t.sub ? subName(cat, t.sub) || 'Sin detalle' : 'Sin detalle'; bySub[k] = (bySub[k] || 0) + inBase(t); });
+  const bySub = {}; list.forEach(t => {
+    const parts = t.split && t.split.length ? t.split.map(x => ({ sub: x.sub, f: t.amt ? x.amt / t.amt : 0 })) : [{ sub: t.sub, f: 1 }];
+    parts.forEach(x => { const k = x.sub ? subName(cat, x.sub) || 'Sin detalle' : 'Sin detalle'; bySub[k] = (bySub[k] || 0) + inBase(t) * x.f; });
+  });
   const byNote = {}; list.forEach(t => { const k = (t.note || '').trim() || 'Sin nota'; byNote[k] = (byNote[k] || 0) + inBase(t); });
   const c = catOf(cat);
   const hasSubs = subsOf(cat).length > 0;
@@ -681,6 +730,7 @@ async function exportExcel(scope) {
     Fecha: t.date, Referencia: t.ref || '', Tipo: t.type === 'gasto' ? 'Gasto' : t.type === 'entrada' ? 'Entrada' : 'Cambio', Descripción: t.note,
     'Categoría / Fuente': t.type === 'gasto' ? catOf(t.cat).n : t.type === 'entrada' ? srcOf(t.src).n : '',
     Subcategoría: t.type === 'gasto' && t.sub ? subName(t.cat, t.sub) : '',
+    Desglose: t.split && t.split.length ? t.split.map(x => (x.sub ? subName(t.cat, x.sub) : 'Sin detalle') + ' ' + x.amt).join('; ') : '',
     Cuenta: acct(t.acct).n, 'Cuenta destino': t.type === 'cambio' ? acct(t.to).n : '', Método: METHODS[t.method] || '',
     Monto: t.type === 'gasto' ? -t.amt : t.type === 'entrada' ? t.amt : -t.amt, Moneda: t.cur,
     'Monto que entra': t.type === 'cambio' ? t.toAmt : '', 'Tasa Bs/$': bsRate(t) ? +bsRate(t).toFixed(2) : '',
