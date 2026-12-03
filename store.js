@@ -44,16 +44,17 @@ async function cloudStore() {
   let uid = null, unsubs = [];
   const state = { movs: [], settings: undefined, rates: {} };
   let listener = () => {};
-  const emit = () => { if (state.settings !== undefined) listener({ ...state }); };
+  const loaded = { settings: false, movs: false, rates: false };
+  const emit = () => { if (loaded.settings && loaded.movs && loaded.rates) listener({ ...state }); };
   const base = () => F.doc(db, 'users', uid);
   const movsCol = () => F.collection(db, 'users', uid, 'movs');
   const ratesCol = () => F.collection(db, 'users', uid, 'rates');
 
   function start() {
-    unsubs.forEach(u => u()); unsubs = [];
-    unsubs.push(F.onSnapshot(base(), s => { state.settings = s.exists() ? (s.data().settings || null) : null; emit(); }));
-    unsubs.push(F.onSnapshot(movsCol(), s => { state.movs = s.docs.map(d => ({ ...d.data(), id: d.id })); emit(); }));
-    unsubs.push(F.onSnapshot(ratesCol(), s => { const r = {}; s.docs.forEach(d => r[d.id] = d.data()); state.rates = r; emit(); }));
+    unsubs.forEach(u => u()); unsubs = []; loaded.settings = loaded.movs = loaded.rates = false;
+    unsubs.push(F.onSnapshot(base(), s => { state.settings = s.exists() ? (s.data().settings || null) : null; loaded.settings = true; emit(); }));
+    unsubs.push(F.onSnapshot(movsCol(), s => { state.movs = s.docs.map(d => ({ ...d.data(), id: d.id })); loaded.movs = true; emit(); }));
+    unsubs.push(F.onSnapshot(ratesCol(), s => { const r = {}; s.docs.forEach(d => r[d.id] = d.data()); state.rates = r; loaded.rates = true; emit(); }));
   }
   try { await A.getRedirectResult(auth); } catch (e) {}
 

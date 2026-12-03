@@ -357,6 +357,20 @@ function addInline(kind, cat) {
   return key;
 }
 const NEWOPT = kind => `<option value="__new">${kind === 'cat' ? '+ Nueva categoría…' : kind === 'src' ? '+ Nueva fuente…' : '+ Nuevo detalle…'}</option>`;
+// Une la categoría `from` dentro de `into`: mueve sus gastos, palabras clave y detalles. No borra movimientos.
+async function mergeCats(from, into, newName) {
+  if (!S.cats[from] || !S.cats[into] || from === into) return 0;
+  const a = S.cats[from], b = S.cats[into];
+  const subs = [...(b.subs || [])]; (a.subs || []).forEach(z => { if (!subs.find(y => subId(y.n) === subId(z.n))) subs.push(z); });
+  const k = [...new Set([...(b.k || []), ...(a.k || []), norm(a.n)])];
+  const cats = { ...S.cats, [into]: { ...b, n: newName || b.n, k, subs } }; delete cats[from];
+  const learned = { ...S.learned }; for (const w in learned) if (learned[w] === from) learned[w] = into;
+  const moved = MOVS.filter(t => t.cat === from);
+  for (const t of moved) await store.updateMov(t.id, { cat: into });
+  S.cats = cats; S.learned = learned;
+  await store.saveSettings(S);
+  return moved.length;
+}
 function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join('') + NEWOPT('sub'); }
 function previewHTML(p) {
   if (!p) return `<div class="hint">Ejemplos: <b>mercado 4.500 pm</b> · <b>20$ gasolina</b> · <b>+150 usdt esposo</b> · <b>compra amazon 30$ banco</b> · <b>farmacia 1.250 ayer</b></div>`;
@@ -612,6 +626,7 @@ function listSheet(kind, id) {
     ${isAcct ? `<div class="row2"><div class="field"><label for="lCur">Moneda</label><select id="lCur" ${used ? 'disabled' : ''}>${CURS.map(c => `<option ${c === it.cur ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="field"><label for="lIni">Saldo inicial</label><input id="lIni" inputmode="decimal" value="${numStr(it.ini)}"></div></div>
       ${isNew ? '' : `<div class="field"><label for="lHoy">¿Cuánto tienes hoy? (opcional)</label><input id="lHoy" inputmode="decimal" placeholder="Hoy la app calcula ${esc(money(balances()[id] || 0, it.cur))}"></div><p class="hint">Si lo escribes, la app ajusta el saldo inicial para que, con los movimientos que ya anotaste, hoy te dé justo eso.</p>`}`
       : `<div class="field"><label>Color</label><div class="chips" id="lC">${PALETTE.map(c => `<button class="chip" data-c="${c}" aria-pressed="${c === it.c}" style="background:${c};width:30px;height:30px;padding:0;border-width:3px;border-color:${c === it.c ? 'var(--ink)' : 'transparent'}" aria-label="Color"></button>`).join('')}</div></div>`}
+    ${kind === 'cat' && !isNew ? `<div class="field"><label for="lMerge">Unir con otra categoría</label><select id="lMerge"><option value="">— No unir —</option>${Object.entries(S.cats).filter(([k]) => k !== id).map(([k, c]) => `<option value="${k}">${esc(c.n)}</option>`).join('')}</select></div><p class="hint">Si eliges una, sus gastos, palabras y detalles pasan a esta categoría y la otra desaparece. No se pierde ningún movimiento.</p>` : ''}
     ${kind === 'cat' ? `<div class="field"><label for="lSubs">Subcategorías (separadas por coma)</label><input id="lSubs" value="${esc((it.subs || []).map(z => z.n).join(', '))}" placeholder="Carne, Verduras, Queso, Huevos"></div><p class="hint">Opcional. Sirve para ver en qué se gasta más dentro de esta categoría.</p>` : ''}
     <div class="field"><label for="lK">Palabras clave (separadas por coma)</label><input id="lK" value="${esc((it.k || []).join(', '))}" placeholder="${isAcct ? 'zelle, banco' : 'mercado, super'}"></div>
     <p class="hint">${isAcct ? 'Si escribes una de estas palabras en el registro rápido, el movimiento va a esta cuenta.' : 'Si escribes una de estas palabras, la app elige esta ' + title + ' sola.'}</p>
@@ -636,6 +651,8 @@ function listSheet(kind, id) {
         if (kind === 'cat') { const old = it.subs || []; item.subs = $('#lSubs').value.split(',').map(x => x.trim()).filter(Boolean).map(x => old.find(z => subId(z.n) === subId(x)) || { n: x, k: [] }); }
         const next = { ...coll, [key]: item };
         if (kind === 'cat') S.cats = next; else S.srcs = next;
+        const mg = $('#lMerge') && $('#lMerge').value;
+        if (mg) { closeSheet(); const n = await mergeCats(mg, key); toast('Unidas: ' + n + ' gastos movidos'); return; }
       }
       closeSheet(); await store.saveSettings(S); toast('Guardado');
     };
@@ -738,6 +755,14 @@ async function main() {
       MOVS = data.movs || []; RATES = data.rates || {};
       if (!data.settings) { store.saveSettings(structuredClone(DEFAULT_SETTINGS)); return; }
       S = { ...structuredClone(DEFAULT_SETTINGS), ...data.settings };
+      if (!S.mergedAlimentacion) {
+        // Pedido de Yuya (3 dic 2026): una sola categoría "Alimentación" con lo de Mercado y Alimentacion.
+        S.mergedAlimentacion = true;
+        const alim = Object.keys(S.cats).find(k => k !== 'mercado' && norm(S.cats[k].n).trim() === 'alimentacion');
+        if (S.cats.mercado && norm(S.cats.mercado.n) === 'mercado') S.cats = { ...S.cats, mercado: { ...S.cats.mercado, n: 'Alimentación', k: [...new Set([...(S.cats.mercado.k || []), 'alimentacion'])] } };
+        store.saveSettings(S);
+        if (alim && S.cats.mercado) mergeCats(alim, 'mercado', 'Alimentación').then(n => toast('Uní Mercado y Alimentación (' + n + ' gastos movidos)')).catch(() => {});
+      }
       if (!S.subsSeeded) {
         const cats = { ...S.cats };
         for (const [k, subs] of Object.entries(DEFAULT_SUBS)) if (cats[k] && !(cats[k].subs && cats[k].subs.length)) cats[k] = { ...cats[k], subs };
