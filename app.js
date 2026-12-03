@@ -332,7 +332,7 @@ function previewHTML(p) {
 }
 function renderRegistrar() {
   const log = sessionLog.length ? sessionLog : sorted().filter(t => t.date === today()).slice(0, 4).reverse().map(t => ({ text: t.raw || t.note, tx: t }));
-  view.innerHTML = `<div class="hello"><button class="closebtn" data-go="inicio" aria-label="Salir del registro">✕</button><div style="flex:1"><small>Escribe como en tu chat</small><h2>Registrar</h2></div>${rateBadge()}</div>
+  view.innerHTML = `<div class="hello"><div style="flex:1"><small>Escribe como en tu chat</small><h2>Registrar</h2></div>${rateBadge()}</div>
   <div class="chat">${log.length ? log.map(e => { const i = txInfo(e.tx); return `<div class="bubble">${esc(e.text)}</div><button class="reg" ${e.tx.id ? `data-edit="${e.tx.id}"` : ''}><div class="ico" style="background:${i.c}">${esc(i.ic)}</div><span><b class="num">${e.tx.type === 'entrada' ? '+' : '−'}${money(e.tx.amt, e.tx.cur)}</b> · ${esc(i.sub)}</span></button>`; }).join('')
       : `<div class="empty">Escribe abajo un gasto o una entrada.<br>Si no dices moneda, se toma como bolívares.<br>Pon <b>+</b> al inicio para una entrada.</div>`}</div>`;
   slot.innerHTML = `<div class="composer"><div id="pv">${previewHTML(draft)}</div>
