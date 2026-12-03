@@ -188,12 +188,13 @@ function fromReceipt(text) {
   const r = extraerRecibo(text);
   if (!r.monto) return null;
   const name = r.negocio || r.concepto || '';
-  const synth = `${name} ${String(r.monto).replace('.', ',')} ${r.moneda === 'USD' ? '$' : r.moneda === 'USDT' ? 'usdt' : 'bs'} ${r.tipo === 'pagomovil' ? 'pm' : ''}`;
+  const synth = `${r.entrada ? '+' : ''}${name} ${String(r.monto).replace('.', ',')} ${r.moneda === 'USD' ? '$' : r.moneda === 'USDT' ? 'usdt' : 'bs'} ${r.tipo === 'pagomovil' ? 'pm' : ''}`;
   const d = parse(synth);
   if (!d) return null;
   if (d.type === 'gasto' && d.cat === 'otros') { const t = norm(text); for (const [k, c] of Object.entries(S.cats)) if ((c.k || []).some(w => w && t.includes(norm(w)))) { d.cat = k; break; } }
   if (r.fecha && r.fecha <= today() && r.fecha >= addDays(today(), -120)) d.date = r.fecha;
-  d.note = name ? name[0].toUpperCase() + name.slice(1).toLowerCase() : (r.tipo === 'pagomovil' ? 'Pago móvil' : r.tipo === 'factura' ? 'Factura' : 'Ticket');
+  d.note = name ? name[0].toUpperCase() + name.slice(1).toLowerCase() : r.entrada ? 'Pago recibido' : (r.tipo === 'pagomovil' ? 'Pago móvil' : r.tipo === 'factura' ? 'Factura' : 'Ticket');
+  if (d.type === 'entrada') { const L = S.learned['+' + norm(d.note).split(/[^a-zñ]+/).find(x => x.length > 2)]; if (L && S.srcs[L]) d.src = L; }
   if (r.referencia) d.ref = r.referencia;
   d.raw = '';
   d.foto = { tipo: r.tipo, rif: r.rif, text };
@@ -348,7 +349,7 @@ function previewHTML(p) {
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${!isIn && subsOf(p.cat).length ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
-  ${p.foto ? `<div class="line"><span class="pill">De la foto: ${({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
+  ${p.foto ? `<div class="line"><span class="pill">De la foto: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
 function renderRegistrar() {

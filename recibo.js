@@ -105,10 +105,21 @@ export function extraerRecibo(texto) {
   let banco = null;
   for (const [c, n, al] of BANCOS) if (al.some(a => p.includes(a)) || new RegExp('\\b' + c + '\\b').test(p)) { banco = n; break; }
   const rif = (t.match(/\b([JGVE])\s*-?\s*(\d{7,9})\s*-?\s*(\d)?\b/i) || []).slice(1).filter(Boolean).join('-').toUpperCase() || null;
-  const neg = negocio(lines, tipo);
+  // ¿Dinero que te llegó? (comprobantes o avisos de pago recibido)
+  const entrada = /recibiste|has recibido|hemos recibido|recibido de|recibio un|pago recibido|abono|te (ha )?enviado|te envi[oó]|acreditad|deposito recibido|transferencia recibida|ingreso a tu cuenta/.test(p);
+  if (entrada && tipo === 'ticket') tipo = 'pagomovil';
+  let remitente = null;
+  if (entrada) {
+    for (let i = 0; i < lines.length; i++) {
+      const mm = lines[i].match(/(?:remitente|ordenante|enviado por|emisor|pagador|de parte de|origen|\bde)\s*[:.]\s*(.+)/i);
+      if (mm && /[a-z]{3}/i.test(mm[1]) && !/\d{6,}/.test(mm[1])) { remitente = limpia(mm[1]); break; }
+      if (/^(remitente|ordenante|enviado por|emisor|pagador)\s*:?$/i.test(plain(lines[i])) && lines[i + 1] && /[a-z]{3}/i.test(lines[i + 1])) { remitente = limpia(lines[i + 1]); break; }
+    }
+  }
+  const neg = entrada ? remitente : negocio(lines, tipo);
   const cm = t.match(/(?:concepto|descripci[oó]n|motivo)\s*[:.]?\s*([^\n]{3,40})/i);
   return {
-    tipo, fecha: fecha(t), negocio: neg, rif, monto: m ? m.v : null,
+    tipo, entrada, fecha: fecha(t), negocio: neg, rif, monto: m ? m.v : null,
     moneda: (m && m.cur) || (/\$|\busd\b/i.test(t) && !/\bbs\b/i.test(p) ? 'USD' : 'Bs'),
     referencia: ref, banco, concepto: cm ? limpia(cm[1]) : null,
   };
