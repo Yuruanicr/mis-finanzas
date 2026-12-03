@@ -477,7 +477,8 @@ function listSheet(kind, id) {
   const title = { acct: 'cuenta', cat: 'categoría', src: 'fuente de ingreso' }[kind];
   openSheet(`<h3>${isNew ? 'Nueva ' + title : 'Editar ' + title}</h3>
     <div class="field"><label for="lN">Nombre</label><input id="lN" value="${esc(it.n)}"></div>
-    ${isAcct ? `<div class="row2"><div class="field"><label for="lCur">Moneda</label><select id="lCur" ${used ? 'disabled' : ''}>${CURS.map(c => `<option ${c === it.cur ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="field"><label for="lIni">Saldo inicial</label><input id="lIni" inputmode="decimal" value="${numStr(it.ini)}"></div></div>`
+    ${isAcct ? `<div class="row2"><div class="field"><label for="lCur">Moneda</label><select id="lCur" ${used ? 'disabled' : ''}>${CURS.map(c => `<option ${c === it.cur ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="field"><label for="lIni">Saldo inicial</label><input id="lIni" inputmode="decimal" value="${numStr(it.ini)}"></div></div>
+      ${isNew ? '' : `<div class="field"><label for="lHoy">¿Cuánto tienes hoy? (opcional)</label><input id="lHoy" inputmode="decimal" placeholder="Hoy la app calcula ${esc(money(balances()[id] || 0, it.cur))}"></div><p class="hint">Si lo escribes, la app ajusta el saldo inicial para que, con los movimientos que ya anotaste, hoy te dé justo eso.</p>`}`
       : `<div class="field"><label>Color</label><div class="chips" id="lC">${PALETTE.map(c => `<button class="chip" data-c="${c}" aria-pressed="${c === it.c}" style="background:${c};width:30px;height:30px;padding:0;border-width:3px;border-color:${c === it.c ? 'var(--ink)' : 'transparent'}" aria-label="Color"></button>`).join('')}</div></div>`}
     <div class="field"><label for="lK">Palabras clave (separadas por coma)</label><input id="lK" value="${esc((it.k || []).join(', '))}" placeholder="${isAcct ? 'zelle, banco' : 'mercado, super'}"></div>
     <p class="hint">${isAcct ? 'Si escribes una de estas palabras en el registro rápido, el movimiento va a esta cuenta.' : 'Si escribes una de estas palabras, la app elige esta ' + title + ' sola.'}</p>
@@ -491,7 +492,10 @@ function listSheet(kind, id) {
       const n = $('#lN').value.trim(); if (!n) { toast('Escribe un nombre'); return; }
       const k = $('#lK').value.split(',').map(x => norm(x.trim())).filter(Boolean);
       if (isAcct) {
-        const a = { id: isNew ? 'a' + Date.now().toString(36) : id, n, cur: $('#lCur').value, ini: num($('#lIni').value), k };
+        let ini = num($('#lIni').value);
+        const hoy = $('#lHoy') && $('#lHoy').value.trim();
+        if (hoy) ini = +(num(hoy) - ((balances()[id] || 0) - (+it.ini || 0))).toFixed(2);
+        const a = { id: isNew ? 'a' + Date.now().toString(36) : id, n, cur: $('#lCur').value, ini, k };
         S.accounts = isNew ? [...S.accounts, a] : S.accounts.map(x => x.id === id ? a : x);
       } else {
         const key = isNew ? (kind[0] + Date.now().toString(36)) : id;
