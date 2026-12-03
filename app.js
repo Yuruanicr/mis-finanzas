@@ -56,6 +56,10 @@ const PALETTE = ['#2F8F5B', '#D9822B', '#C2412D', '#3D6FB6', '#7A5BB5', '#8C6D3F
 /* ================= Estado ================= */
 let store, S = null, MOVS = [], RATES = {}, USER = null;
 let photoQueue = [], photoTotal = 0, photoBusy = false;
+// Páginas anteriores de la misma factura (texto ya leído), para juntar varias fotos en una sola factura.
+let pageBase = '';
+const PAGE_SEP = '\n----- otra página -----\n';
+const hasTotalLine = text => String(text || '').split('\n').some(l => { const n = norm(l); return /\btotal\b/.test(n) && !/sub\s*-?\s*total/.test(n); });
 let route = 'inicio', movFilter = 'todos', movAcct = null, period = 'mes', pOffset = 0, rFrom = '', rTo = '', draft = null, sessionLog = [];
 
 /* ================= Utilidades ================= */
@@ -186,6 +190,7 @@ function learn(note, type, id) {
 }
 function fromReceipt(text) {
   const r = extraerRecibo(text);
+  if (!r.monto && r.tipo !== 'pagomovil' && !r.entrada) { const its = extraerItems(text); if (its.length >= 2) r.monto = +its.reduce((a, it) => a + it.amt, 0).toFixed(2); }
   if (!r.monto) return null;
   const name = r.negocio || r.concepto || '';
   const synth = `${r.entrada ? '+' : ''}${name} ${String(r.monto).replace('.', ',')} ${r.moneda === 'USD' ? '$' : r.moneda === 'USDT' ? 'usdt' : 'bs'} ${r.tipo === 'pagomovil' ? 'pm' : ''}`;
@@ -197,7 +202,7 @@ function fromReceipt(text) {
   if (d.type === 'entrada') { const L = S.learned['+' + norm(d.note).split(/[^a-zñ]+/).find(x => x.length > 2)]; if (L && S.srcs[L]) d.src = L; }
   if (r.referencia) d.ref = r.referencia;
   d.raw = '';
-  d.foto = { tipo: r.tipo, rif: r.rif, text };
+  d.foto = { tipo: r.tipo, rif: r.rif, text, pages: String(text).split(PAGE_SEP).length };
   if (d.type === 'gasto' && r.tipo !== 'pagomovil') {
     const items = extraerItems(text).filter(it => it.amt < d.amt * 1.05);
     if (items.length >= 2) {
@@ -407,7 +412,8 @@ function previewHTML(p) {
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${!isIn && !p.items ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
-  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
+  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span>${p.foto.pages > 1 ? `<span class="pill">${p.foto.pages} páginas juntas</span>` : ''}</div>
+  ${p.type === 'gasto' && p.foto.tipo !== 'pagomovil' ? `<div class="line"><button class="pill" id="paddpage" type="button">+ Agregar otra página de esta factura</button></div>` : ''}
   ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => (x.sub ? subName(p.cat, x.sub) : 'Sin detalle') + ' ' + money(x.amt, p.cur)).join(' · '))}${Math.abs(p.items.reduce((s, i) => s + i.amt, 0) - p.amt) > 1 ? ` <span style="color:var(--out)">(suma de productos ${money(p.items.reduce((s, i) => s + i.amt, 0), p.cur)}; se reparte el total)</span>` : ''}</summary>
     ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Detalle de ${esc(it.desc)}">${subOptions(p.cat, it.sub).replace(NEWOPT('sub'), '')}</select></div>`).join('')}</details>` : ''}
   ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
@@ -429,6 +435,7 @@ function renderRegistrar() {
       if (c.value === '__new') { const id = addInline(draft.type === 'entrada' ? 'src' : 'cat'); if (id) { if (draft.type === 'entrada') draft.src = id; else { draft.cat = id; draft.sub = null; } draft._learn = true; } pv.innerHTML = previewHTML(draft); bind(); return; }
       if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); if (draft.items) draft.items = draft.items.map(it => ({ ...it, sub: findSub(c.value, norm(it.desc)) })); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
     pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => { draft.items[+sel.dataset.item].sub = sel.value || null; const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
+    const ap = $('#paddpage'); if (ap) ap.onclick = () => { pageBase = draft.foto.text; toast('Elige la foto de la otra página'); $('#photoIn').click(); };
     const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
     const ps = $('#psub'); if (ps) ps.onchange = () => { if (ps.value === '__new') { const id = addInline('sub', draft.cat); if (id) draft.sub = id; pv.innerHTML = previewHTML(draft); bind(); return; } draft.sub = ps.value || null; };
     if (ac) ac.onchange = () => { const a = acct(ac.value); draft.acct = a.id; draft.cur = a.cur; if (a.cur === 'USDT') draft.method = 'cripto'; else if (/efectivo/i.test(a.n)) draft.method = 'efectivo'; pv.innerHTML = previewHTML(draft); bind(); };
@@ -447,7 +454,8 @@ function renderRegistrar() {
   const looksReceipt = t => /\n/.test(t.trim()) || t.length > 45 || /monto|referencia|recibiste|beneficiario|remitente|operaci[oó]n|comprobante|total/i.test(t);
   function handlePastedText(text) {
     text = String(text || '').trim(); if (!text) return false;
-    if (!looksReceipt(text)) return false;
+    if (!looksReceipt(text) && !pageBase) return false;
+    if (pageBase) { text = pageBase + PAGE_SEP + text; pageBase = ''; }
     const d = fromReceipt(text);
     if (!d) { toast('No encontré el monto en lo que pegaste. Escríbelo tú.'); return true; }
     d.foto.pasted = true; draft = d; q.value = '';
@@ -494,7 +502,7 @@ function renderRegistrar() {
     delete t.items;
     const matchId = t.match; delete t.match;
     const ex = matchId && MOVS.find(x => x.id === matchId);
-    draft = null; q.value = '';
+    draft = null; q.value = ''; pageBase = '';
     if (ex) {
       const upd = {};
       const generic = n => !n || /^(pago m[oó]vil|factura|ticket)$/i.test(n.trim());
@@ -513,7 +521,7 @@ function renderRegistrar() {
   bind();
   function queueLabel() { return photoTotal > 1 ? `Foto ${photoTotal - photoQueue.length} de ${photoTotal}` : ''; }
   function bindQueue() {
-    const sk = $('#pskip'); if (sk) sk.onclick = () => { draft = null; if (photoQueue.length) nextPhoto(); else { photoTotal = 0; pv.innerHTML = previewHTML(null); } };
+    const sk = $('#pskip'); if (sk) sk.onclick = () => { draft = null; pageBase = ''; if (photoQueue.length) nextPhoto(); else { photoTotal = 0; pv.innerHTML = previewHTML(null); } };
   }
   async function nextPhoto() {
     const file = photoQueue.shift();
@@ -524,7 +532,13 @@ function renderRegistrar() {
     const skipBtn = `<button class="pill" id="pskip" type="button">${photoQueue.length ? 'Saltar esta foto' : 'Descartar'}</button>`;
     try {
       const { leerFoto } = await import('./ocr.js');
-      const text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
+      let text = await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
+      if (pageBase) { text = pageBase + PAGE_SEP + text; pageBase = ''; }
+      // Página de factura sin TOTAL y quedan fotos: es continuación, se junta con la siguiente.
+      const r0 = extraerRecibo(text);
+      if (photoQueue.length && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(text) && extraerItems(text).length) {
+        pageBase = text; toast('Página leída. La junto con la siguiente foto.'); return nextPhoto();
+      }
       draft = fromReceipt(text);
       if (!draft) { pv.innerHTML = `<div class="preview"><b>${lbl ? lbl + ': ' : ''}no encontré el monto.</b><span class="hint">Escríbelo abajo (ej: farmacia 1.250 pm) o salta esta foto.</span><div class="line">${skipBtn}</div><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; bindQueue(); return; }
       const dup = draft.ref && MOVS.find(m => m.ref && m.ref === draft.ref);
@@ -760,7 +774,7 @@ function render() {
   ({ inicio: renderInicio, movs: renderMovs, registrar: renderRegistrar, reportes: renderReportes, ajustes: renderAjustes })[route]();
   document.querySelectorAll('#tabbar button').forEach(b => { if (b.dataset.go === route) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
 }
-function go(r) { if (document.activeElement) document.activeElement.blur(); route = r; if (r !== 'registrar') { sessionLog = []; draft = null; photoQueue = []; photoTotal = 0; } render(); if (r !== 'registrar') view.scrollTop = 0; }
+function go(r) { if (document.activeElement) document.activeElement.blur(); route = r; if (r !== 'registrar') { sessionLog = []; draft = null; photoQueue = []; photoTotal = 0; pageBase = ''; } render(); if (r !== 'registrar') view.scrollTop = 0; }
 
 document.addEventListener('click', e => {
   const el = e.target.closest('button,[data-go],[data-catdet]'); if (!el) return;
