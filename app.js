@@ -338,17 +338,36 @@ function renderReportes() {
 }
 
 /* ---------- Registrar (chat) ---------- */
-function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join(''); }
+function addInline(kind, cat) {
+  const label = kind === 'cat' ? 'Nombre de la nueva categoría' : kind === 'src' ? 'Nombre de la nueva fuente de ingreso' : 'Nombre del nuevo detalle (subcategoría)';
+  let name = null; try { name = window.prompt(label); } catch (e) {}
+  name = (name || '').trim(); if (!name) return null;
+  if (kind === 'sub') {
+    const subs = subsOf(cat), ex = subs.find(z => subId(z.n) === subId(name));
+    if (!ex) { S.cats = { ...S.cats, [cat]: { ...S.cats[cat], subs: [...subs, { n: name, k: [] }] } }; store.saveSettings(S); toast('Detalle agregado'); }
+    return subId(name);
+  }
+  const coll = kind === 'cat' ? S.cats : S.srcs;
+  const ex = Object.entries(coll).find(([, c]) => norm(c.n) === norm(name));
+  if (ex) return ex[0];
+  const key = kind[0] + Date.now().toString(36);
+  const item = { n: name, c: PALETTE[Object.keys(coll).length % PALETTE.length], k: [norm(name)] };
+  if (kind === 'cat') { item.subs = []; S.cats = { ...S.cats, [key]: item }; } else S.srcs = { ...S.srcs, [key]: item };
+  store.saveSettings(S); toast(kind === 'cat' ? 'Categoría agregada' : 'Fuente agregada');
+  return key;
+}
+const NEWOPT = kind => `<option value="__new">${kind === 'cat' ? '+ Nueva categoría…' : kind === 'src' ? '+ Nueva fuente…' : '+ Nuevo detalle…'}</option>`;
+function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join('') + NEWOPT('sub'); }
 function previewHTML(p) {
   if (!p) return `<div class="hint">Ejemplos: <b>mercado 4.500 pm</b> · <b>20$ gasolina</b> · <b>+150 usdt esposo</b> · <b>compra amazon 30$ banco</b> · <b>farmacia 1.250 ayer</b></div>`;
   const isIn = p.type === 'entrada';
-  const opts = isIn ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === p.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('')
-    : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('');
+  const opts = isIn ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === p.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('') + NEWOPT('src')
+    : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('') + NEWOPT('cat');
   const accs = S.accounts.map(a => `<option value="${a.id}" ${a.id === p.acct ? 'selected' : ''}>${esc(a.n)} (${a.cur})</option>`).join('');
   const pu = toUSD(stamp(p)); const eq = p.cur !== 'USD' && pu ? `<span class="hint num">≈ $${fmt(pu)}</span>` : '';
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
-  ${!isIn && subsOf(p.cat).length ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
+  ${!isIn ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
   ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
@@ -364,8 +383,10 @@ function renderRegistrar() {
   const q = $('#q'), pv = $('#pv');
   const bind = () => {
     const c = $('#pcat'), ac = $('#pacct'), tb = $('#ptype');
-    if (c) c.onchange = () => { if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
-    const ps = $('#psub'); if (ps) ps.onchange = () => { draft.sub = ps.value || null; };
+    if (c) c.onchange = () => {
+      if (c.value === '__new') { const id = addInline(draft.type === 'entrada' ? 'src' : 'cat'); if (id) { if (draft.type === 'entrada') draft.src = id; else { draft.cat = id; draft.sub = null; } draft._learn = true; } pv.innerHTML = previewHTML(draft); bind(); return; }
+      if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
+    const ps = $('#psub'); if (ps) ps.onchange = () => { if (ps.value === '__new') { const id = addInline('sub', draft.cat); if (id) draft.sub = id; pv.innerHTML = previewHTML(draft); bind(); return; } draft.sub = ps.value || null; };
     if (ac) ac.onchange = () => { const a = acct(ac.value); draft.acct = a.id; draft.cur = a.cur; if (a.cur === 'USDT') draft.method = 'cripto'; else if (/efectivo/i.test(a.n)) draft.method = 'efectivo'; pv.innerHTML = previewHTML(draft); bind(); };
     const pe = $('#pedit'); if (pe) pe.onclick = () => { const d = { ...draft }; delete d._learn; delete d.foto; movSheet(d); draft = null; };
     if (tb) tb.onclick = () => { draft.type = draft.type === 'entrada' ? 'gasto' : 'entrada'; draft.cat = draft.cat || 'otros'; draft.src = draft.src || Object.keys(S.srcs)[0]; pv.innerHTML = previewHTML(draft); bind(); };
@@ -497,9 +518,9 @@ function movSheet(m) {
     <div class="field"><label for="fDate">Fecha</label><input id="fDate" type="date" value="${m.date}"></div></div>
     <div class="field"><label for="fAcct">${t === 'cambio' ? 'Sale de' : t === 'entrada' ? 'Entra a' : 'Sale de'}</label><select id="fAcct">${accOptions(m.acct)}</select></div>
     ${t === 'cambio' ? `<div class="row2"><div class="field"><label for="fTo">Entra a</label><select id="fTo">${accOptions(m.to || S.accounts[0].id)}</select></div><div class="field"><label for="fToAmt">Monto que entra (${acct(m.to || S.accounts[0].id).cur})</label><input id="fToAmt" inputmode="decimal" value="${numStr(m.toAmt)}"></div></div>`
-      : `<div class="row2"><div class="field"><label for="fCat">${t === 'entrada' ? 'Fuente' : 'Categoría'}</label><select id="fCat">${t === 'entrada' ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === m.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('') : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === m.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select></div>
+      : `<div class="row2"><div class="field"><label for="fCat">${t === 'entrada' ? 'Fuente' : 'Categoría'}</label><select id="fCat">${t === 'entrada' ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === m.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('') + NEWOPT('src') : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === m.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('') + NEWOPT('cat')}</select></div>
       <div class="field"><label for="fMet">Método</label><select id="fMet">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}" ${k === m.method ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
-      ${t === 'gasto' && subsOf(m.cat).length ? `<div class="field"><label for="fSub">Detalle</label><select id="fSub">${subOptions(m.cat, m.sub)}</select></div>` : ''}`}
+      ${t === 'gasto' ? `<div class="field"><label for="fSub">Detalle</label><select id="fSub">${subOptions(m.cat, m.sub)}</select></div>` : ''}`}
     <div class="field"><label for="fNote">Nota</label><input id="fNote" value="${esc(m.note)}" placeholder="${t === 'cambio' ? 'Ej: vendí dólares' : 'Ej: mercado de la semana'}"></div>
     ${m.ref ? `<p class="hint">Referencia: ${esc(m.ref)}</p>` : ''}
     ${m.rate ? `<p class="hint">Tasa guardada: ${fmt(m.rate)} Bs por dólar.</p>` : ''}
@@ -509,7 +530,11 @@ function movSheet(m) {
     const keep = () => { m.amt = $('#fAmt').value; m.date = $('#fDate').value; m.acct = $('#fAcct').value; m.note = $('#fNote').value; if ($('#fTo')) { m.to = $('#fTo').value; m.toAmt = $('#fToAmt').value; } if ($('#fCat')) { if (m.type === 'entrada') m.src = $('#fCat').value; else { if (m.cat !== $('#fCat').value) m.sub = null; m.cat = $('#fCat').value; } m.method = $('#fMet').value; } if ($('#fSub')) m.sub = $('#fSub').value || null; };
     sh.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { keep(); m.type = b.dataset.t; if (m.type === 'cambio' && !m.to) m.to = (S.accounts.find(a => a.id !== m.acct) || S.accounts[0]).id; draw(sh); });
     $('#fAcct').onchange = () => { keep(); draw(sh); };
-    if ($('#fCat') && m.type === 'gasto') $('#fCat').onchange = () => { keep(); draw(sh); };
+    if ($('#fCat')) $('#fCat').onchange = () => {
+      if ($('#fCat').value === '__new') { const prev = m.type === 'entrada' ? m.src : m.cat; const id = addInline(m.type === 'entrada' ? 'src' : 'cat'); keep(); if (m.type === 'entrada') m.src = id || prev; else { m.cat = id || prev; m.sub = null; } draw(sh); return; }
+      if (m.type === 'gasto') { keep(); draw(sh); }
+    };
+    if ($('#fSub')) $('#fSub').onchange = () => { if ($('#fSub').value === '__new') { const prev = m.sub; const id = addInline('sub', m.cat); keep(); m.sub = id || prev; draw(sh); } };
     if ($('#fTo')) $('#fTo').onchange = () => { keep(); draw(sh); };
     $('#fCancel').onclick = closeSheet;
     $('#fSave').onclick = async () => {
