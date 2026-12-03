@@ -31,6 +31,22 @@ const DEFAULT_SETTINGS = {
   },
   learned: {},
 };
+const DEFAULT_SUBS = {
+  mercado: [
+    { n: 'Carne', k: ['carne', 'pollo', 'pescado', 'cochino', 'cerdo', 'molida', 'chuleta', 'costilla'] },
+    { n: 'Verduras', k: ['verdura', 'tomate', 'cebolla', 'papa', 'zanahoria', 'aji', 'pimenton', 'lechuga', 'cilantro', 'aguacate', 'platano', 'yuca', 'auyama'] },
+    { n: 'Frutas', k: ['fruta', 'cambur', 'manzana', 'naranja', 'lechosa', 'patilla', 'melon', 'pina', 'fresa', 'mango', 'limon'] },
+    { n: 'Queso y lácteos', k: ['queso', 'leche', 'yogurt', 'mantequilla', 'nata', 'suero'] },
+    { n: 'Huevos', k: ['huevo', 'carton'] },
+    { n: 'Charcutería', k: ['charcuteria', 'jamon', 'mortadela', 'salchicha', 'tocineta'] },
+    { n: 'Víveres', k: ['harina', 'arroz', 'pasta', 'aceite', 'azucar', 'sal', 'granos', 'caraotas', 'lentejas', 'atun', 'sardina', 'salsa', 'mayonesa', 'viveres'] },
+  ],
+};
+const subId = n => norm(n).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const subsOf = cat => (S.cats[cat] && S.cats[cat].subs) || [];
+const subName = (cat, sid) => { const x = subsOf(cat).find(z => subId(z.n) === sid); return x ? x.n : ''; };
+const kwHit = (s, w) => { w = norm(w); return w && (s.includes(w) || (w.length > 4 && s.includes(w.replace(/(es|s)$/, '')))); };
+function findSub(cat, s) { const x = subsOf(cat).find(z => [z.n, ...(z.k || [])].some(w => kwHit(s, w))); return x ? subId(x.n) : null; }
 const METHODS = { pm: 'Pago móvil', transf: 'Transferencia', efectivo: 'Efectivo', punto: 'Tarjeta / punto', zelle: 'Zelle', cripto: 'Cripto' };
 const CURS = ['Bs', 'USD', 'USDT', 'CAD'];
 const CURNAME = { Bs: 'Bolívares', USD: 'Dólares', USDT: 'USDT', CAD: 'Dólares canadienses' };
@@ -145,7 +161,9 @@ function parse(raw) {
   if (type === 'gasto') {
     for (const w of words) if (S.learned[w] && S.cats[S.learned[w]]) { cat = S.learned[w]; break; }
     if (!cat) for (const [k, c] of Object.entries(S.cats)) if ((c.k || []).some(w => s.includes(norm(w)))) { cat = k; break; }
+    if (!cat) for (const k of Object.keys(S.cats)) if (findSub(k, s)) { cat = k; break; }
     cat = cat || (S.cats.otros ? 'otros' : Object.keys(S.cats)[0]);
+    var sub = findSub(cat, s);
   } else {
     for (const w of words) if (S.learned['+' + w] && S.srcs[S.learned['+' + w]]) { src = S.learned['+' + w]; break; }
     if (!src) for (const [k, c] of Object.entries(S.srcs)) if ((c.k || []).some(w => s.includes(norm(w)))) { src = k; break; }
@@ -156,7 +174,7 @@ function parse(raw) {
     .replace(/\b(usdt|usd|cad|bs|bss|ves|pm|pago ?m[oó]vil|transf(erencia)?|d[oó]lares?|bol[ií]vares|entrada|ayer|antier|anteayer)\b/gi, ' ')
     .replace(/\s+/g, ' ').trim();
   note = note ? note[0].toUpperCase() + note.slice(1) : (type === 'entrada' ? srcOf(src).n : catOf(cat).n);
-  return { date, type, amt, cur: ac.cur, acct: ac.id, method, cat, src, note, raw };
+  return { date, type, amt, cur: ac.cur, acct: ac.id, method, cat, sub: type === 'gasto' ? (sub || null) : null, src, note, raw };
 }
 function learn(note, type, id) {
   const w = norm(note).split(/[^a-zñ]+/).find(x => x.length > 2);
@@ -190,7 +208,7 @@ function stamp(m) {
 function txInfo(t) {
   if (t.type === 'entrada') { const s = srcOf(t.src); return { title: t.note || s.n, sub: s.n + ' · ' + acct(t.acct).n, c: s.c, ic: '+' }; }
   if (t.type === 'cambio') { const to = acct(t.to); return { title: t.note || 'Cambio', sub: acct(t.acct).n + ' → ' + to.n + ' · ' + money(t.toAmt, to.cur), c: '#5E6B64', ic: '⇄' }; }
-  const c = catOf(t.cat); return { title: t.note || c.n, sub: c.n + ' · ' + (METHODS[t.method] || '') + ' · ' + acct(t.acct).n, c: c.c, ic: initials(c.n) };
+  const c = catOf(t.cat); const sn = t.sub ? subName(t.cat, t.sub) : ''; return { title: t.note || c.n, sub: c.n + (sn ? ' › ' + sn : '') + ' · ' + (METHODS[t.method] || '') + ' · ' + acct(t.acct).n, c: c.c, ic: initials(c.n) };
 }
 function txRow(t) {
   const i = txInfo(t), sign = t.type === 'entrada' ? '+' : t.type === 'cambio' ? '' : '−';
@@ -230,6 +248,7 @@ function renderInicio() {
     <div><div class="lbl">Tienes en total</div><div class="big num">$${fmt(totalUSD)}</div>${r.bs ? `<div class="lbl num">≈ ${fmt(totalUSD * r.bs, 0)} Bs</div>` : ''}</div>
     <div class="row num"><div class="mini">Entró en ${MES[d.getMonth()]}<b>+${showBase(m.i)}</b></div><div class="mini">Gastaste en ${MES[d.getMonth()]}<b>−${showBase(m.g)}</b></div></div>
   </div>
+  <div class="sec"><h3>Tus saldos</h3><span class="hint">Toca una cuenta para ver sus movimientos</span></div>
   <div class="wallets">${S.accounts.map(a => `<button class="wallet" data-acct="${a.id}"><span class="cur" style="background:${CURCOL[a.cur]}">${a.cur}</span><div class="nm">${esc(a.n)}</div><div class="amt num">${money(b[a.id] || 0, a.cur)}</div></button>`).join('')}</div>
   <div class="sec"><h3>Lo último</h3><button class="link" data-go="movs">Ver todo</button></div>
   <div class="card">${MOVS.length ? sorted().slice(0, 8).map(txRow).join('') : `<div class="empty">Todavía no hay movimientos.<br>Toca <b>+</b> y escribe, por ejemplo, <b>mercado 4.500 pm</b>.</div>`}</div>`;
@@ -284,7 +303,7 @@ function donut(parts, total) {
 }
 function bars(rows, color) {
   const max = Math.max(...rows.map(r => r.v), 1);
-  return rows.map(r => `<div class="bar-row"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.l)}</span><div class="tr"><i style="width:${r.v / max * 100}%;background:${r.c || color}"></i></div><span class="num" style="text-align:right">${showBase(r.v)}</span></div>`).join('');
+  return rows.map(r => `<div class="bar-row" ${r.k ? `data-catdet="${r.k}" role="button" tabindex="0" style="cursor:pointer"` : ''}><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.l)}</span><div class="tr"><i style="width:${r.v / max * 100}%;background:${r.c || color}"></i></div><span class="num" style="text-align:right">${showBase(r.v)}</span></div>`).join('');
 }
 function renderReportes() {
   const [a, b, pa, pb, lbl, plbl] = periodRange();
@@ -293,7 +312,7 @@ function renderReportes() {
   if (pa) { const ps = sums(inRange(pa, pb)); if (ps.g > 0) { const d = (s.g - ps.g) / ps.g * 100; cmp = `<div class="d" style="color:${d > 0 ? 'var(--out)' : 'var(--in)'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d), 0)}% vs ${plbl}</div>`; } }
   const byCat = {}, byM = {}, bySrc = {}, byCur = {};
   list.forEach(t => { const u = inBase(t); if (t.type === 'gasto') { byCat[t.cat] = (byCat[t.cat] || 0) + u; byM[t.method] = (byM[t.method] || 0) + u; byCur[t.cur] = (byCur[t.cur] || 0) + u; } if (t.type === 'entrada') bySrc[t.src] = (bySrc[t.src] || 0) + u; });
-  const cats = Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ l: catOf(k).n, v, c: catOf(k).c }));
+  const cats = Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ l: catOf(k).n, v, c: catOf(k).c, k }));
   const bal = s.i - s.g;
   view.innerHTML = `<div class="hello"><h2>Reportes</h2><div class="seg" style="width:100px">${['USD', 'Bs'].map(k => `<button data-base="${k}" aria-pressed="${S.base === k}">${k === 'USD' ? '$' : 'Bs'}</button>`).join('')}</div></div>
   <div class="seg">${[['semana', 'Semana'], ['quincena', 'Quincena'], ['mes', 'Mes'], ['rango', 'Rango']].map(([k, l]) => `<button data-period="${k}" aria-pressed="${period === k}">${l}</button>`).join('')}</div>
@@ -306,7 +325,7 @@ function renderReportes() {
   </div>
   ${cats.length ? `<div class="sec"><h3>¿En qué se fue?</h3></div>
   <div class="card donutwrap">${donut(cats, s.g)}<div class="legend num">${cats.slice(0, 7).map(c => `<div><i style="background:${c.c}"></i><span>${esc(c.l)}</span><b>${fmt(s.g ? c.v / s.g * 100 : 0, 0)}%</b></div>`).join('')}</div></div>
-  <div class="sec"><h3>Por categoría</h3></div><div class="card pad">${bars(cats)}</div>
+  <div class="sec"><h3>Por categoría</h3><span class="hint">Toca una para ver el detalle</span></div><div class="card pad">${bars(cats)}</div>
   <div class="sec"><h3>Por método de pago</h3></div><div class="card pad">${bars(Object.entries(byM).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ l: METHODS[k] || k, v })), 'var(--accent)')}</div>
   <div class="sec"><h3>Gastos por moneda</h3></div><div class="card pad">${bars(Object.entries(byCur).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ l: CURNAME[k], v, c: CURCOL[k] })))}</div>`
     : `<div class="card" style="margin-top:14px"><div class="empty">No hay gastos en este período.</div></div>`}
@@ -318,6 +337,7 @@ function renderReportes() {
 }
 
 /* ---------- Registrar (chat) ---------- */
+function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join(''); }
 function previewHTML(p) {
   if (!p) return `<div class="hint">Ejemplos: <b>mercado 4.500 pm</b> · <b>20$ gasolina</b> · <b>+150 usdt esposo</b> · <b>compra amazon 30$ banco</b> · <b>farmacia 1.250 ayer</b></div>`;
   const isIn = p.type === 'entrada';
@@ -327,6 +347,7 @@ function previewHTML(p) {
   const pu = toUSD(stamp(p)); const eq = p.cur !== 'USD' && pu ? `<span class="hint num">≈ $${fmt(pu)}</span>` : '';
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
+  ${!isIn && subsOf(p.cat).length ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select></div>` : ''}
   ${p.foto ? `<div class="line"><span class="pill">De la foto: ${({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo]}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span></div>
   <details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:140px;overflow:auto;margin:4px 0 0">${esc(p.foto.text)}</pre></details>` : ''}</div>`;
 }
@@ -342,7 +363,8 @@ function renderRegistrar() {
   const q = $('#q'), pv = $('#pv');
   const bind = () => {
     const c = $('#pcat'), ac = $('#pacct'), tb = $('#ptype');
-    if (c) c.onchange = () => { if (draft.type === 'entrada') draft.src = c.value; else draft.cat = c.value; draft._learn = true; };
+    if (c) c.onchange = () => { if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
+    const ps = $('#psub'); if (ps) ps.onchange = () => { draft.sub = ps.value || null; };
     if (ac) ac.onchange = () => { const a = acct(ac.value); draft.acct = a.id; draft.cur = a.cur; if (a.cur === 'USDT') draft.method = 'cripto'; else if (/efectivo/i.test(a.n)) draft.method = 'efectivo'; pv.innerHTML = previewHTML(draft); bind(); };
     const pe = $('#pedit'); if (pe) pe.onclick = () => { const d = { ...draft }; delete d._learn; delete d.foto; movSheet(d); draft = null; };
     if (tb) tb.onclick = () => { draft.type = draft.type === 'entrada' ? 'gasto' : 'entrada'; draft.cat = draft.cat || 'otros'; draft.src = draft.src || Object.keys(S.srcs)[0]; pv.innerHTML = previewHTML(draft); bind(); };
@@ -362,7 +384,8 @@ function renderRegistrar() {
     e.preventDefault();
     if (!draft) { toast('Escribe un monto, por ejemplo: mercado 4.500'); return; }
     const t = stamp(draft); const doLearn = t._learn; delete t._learn;
-    if (t.type === 'entrada') delete t.cat; else delete t.src;
+    if (t.type === 'entrada') { delete t.cat; delete t.sub; } else delete t.src;
+    if (t.type === 'gasto' && !t.sub) t.sub = null;
     if (doLearn) learn(t.note, t.type, t.type === 'entrada' ? t.src : t.cat);
     if (!sessionLog.length) sessionLog = log.slice();
     const fotoTxt = t.foto ? 'Foto: ' + t.note : '';
@@ -411,7 +434,9 @@ function renderAjustes() {
   <div class="card">${Object.entries(S.cats).map(([k, c]) => `<button class="setrow" data-sheet="cat:${k}"><span><i class="dot" style="background:${c.c}"></i>${esc(c.n)}</span><small>${esc((c.k || []).slice(0, 4).join(', '))}</small></button>`).join('')}</div>
   <div class="sec"><h3>Fuentes de ingreso</h3><button class="link" data-sheet="src:new">Agregar</button></div>
   <div class="card">${Object.entries(S.srcs).map(([k, c]) => `<button class="setrow" data-sheet="src:${k}"><span><i class="dot" style="background:${c.c}"></i>${esc(c.n)}</span><small>${esc((c.k || []).slice(0, 4).join(', '))}</small></button>`).join('')}</div>
-  <button class="btn ghost" data-export="all">Descargar todo en Excel</button>
+  <div class="sec"><h3>Respaldo</h3></div>
+  <button class="btn accent" data-export="all" style="margin-top:0">Descargar respaldo en Excel</button>
+  <p class="hint">Un archivo con todos tus movimientos, saldos, categorías y tasas. Guárdalo de vez en cuando.</p>
   ${store.mode === 'cloud' ? `<p class="hint" style="text-align:center;margin-top:14px">Conectada como ${esc(USER && USER.email || '')}</p><button class="btn danger" data-signout>Cerrar sesión</button>`
     : `<p class="hint" style="text-align:center;margin-top:14px">Modo prueba: los datos están solo en este teléfono.</p>`}`;
 }
@@ -438,16 +463,18 @@ function movSheet(m) {
     <div class="field"><label for="fAcct">${t === 'cambio' ? 'Sale de' : t === 'entrada' ? 'Entra a' : 'Sale de'}</label><select id="fAcct">${accOptions(m.acct)}</select></div>
     ${t === 'cambio' ? `<div class="row2"><div class="field"><label for="fTo">Entra a</label><select id="fTo">${accOptions(m.to || S.accounts[0].id)}</select></div><div class="field"><label for="fToAmt">Monto que entra (${acct(m.to || S.accounts[0].id).cur})</label><input id="fToAmt" inputmode="decimal" value="${numStr(m.toAmt)}"></div></div>`
       : `<div class="row2"><div class="field"><label for="fCat">${t === 'entrada' ? 'Fuente' : 'Categoría'}</label><select id="fCat">${t === 'entrada' ? Object.entries(S.srcs).map(([k, c]) => `<option value="${k}" ${k === m.src ? 'selected' : ''}>${esc(c.n)}</option>`).join('') : Object.entries(S.cats).map(([k, c]) => `<option value="${k}" ${k === m.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select></div>
-      <div class="field"><label for="fMet">Método</label><select id="fMet">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}" ${k === m.method ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>`}
+      <div class="field"><label for="fMet">Método</label><select id="fMet">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}" ${k === m.method ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+      ${t === 'gasto' && subsOf(m.cat).length ? `<div class="field"><label for="fSub">Detalle</label><select id="fSub">${subOptions(m.cat, m.sub)}</select></div>` : ''}`}
     <div class="field"><label for="fNote">Nota</label><input id="fNote" value="${esc(m.note)}" placeholder="${t === 'cambio' ? 'Ej: vendí dólares' : 'Ej: mercado de la semana'}"></div>
     ${m.ref ? `<p class="hint">Referencia: ${esc(m.ref)}</p>` : ''}
     ${m.rate ? `<p class="hint">Tasa guardada: ${fmt(m.rate)} Bs por dólar.</p>` : ''}
     <button class="btn accent" id="fSave">Guardar</button>
     ${isNew ? '' : `<button class="btn danger" id="fDel">Borrar</button>`}
     <button class="btn ghost" id="fCancel">Cancelar</button>`;
-    const keep = () => { m.amt = $('#fAmt').value; m.date = $('#fDate').value; m.acct = $('#fAcct').value; m.note = $('#fNote').value; if ($('#fTo')) { m.to = $('#fTo').value; m.toAmt = $('#fToAmt').value; } if ($('#fCat')) { if (m.type === 'entrada') m.src = $('#fCat').value; else m.cat = $('#fCat').value; m.method = $('#fMet').value; } };
+    const keep = () => { m.amt = $('#fAmt').value; m.date = $('#fDate').value; m.acct = $('#fAcct').value; m.note = $('#fNote').value; if ($('#fTo')) { m.to = $('#fTo').value; m.toAmt = $('#fToAmt').value; } if ($('#fCat')) { if (m.type === 'entrada') m.src = $('#fCat').value; else { if (m.cat !== $('#fCat').value) m.sub = null; m.cat = $('#fCat').value; } m.method = $('#fMet').value; } if ($('#fSub')) m.sub = $('#fSub').value || null; };
     sh.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { keep(); m.type = b.dataset.t; if (m.type === 'cambio' && !m.to) m.to = (S.accounts.find(a => a.id !== m.acct) || S.accounts[0]).id; draw(sh); });
     $('#fAcct').onchange = () => { keep(); draw(sh); };
+    if ($('#fCat') && m.type === 'gasto') $('#fCat').onchange = () => { keep(); draw(sh); };
     if ($('#fTo')) $('#fTo').onchange = () => { keep(); draw(sh); };
     $('#fCancel').onclick = closeSheet;
     $('#fSave').onclick = async () => {
@@ -455,14 +482,14 @@ function movSheet(m) {
       const out = { type: m.type, date: m.date || today(), acct: m.acct, cur: acct(m.acct).cur, amt: num(m.amt), note: m.note.trim() };
       if (!(out.amt > 0)) { toast('Escribe un monto mayor que cero'); return; }
       if (m.type === 'cambio') { out.to = m.to; out.toAmt = num(m.toAmt); out.toCur = acct(m.to).cur; out.method = 'transf'; if (out.to === out.acct) { toast('Elige dos cuentas distintas'); return; } if (!(out.toAmt > 0)) { toast('Escribe el monto que entra'); return; } }
-      else { out.method = m.method; if (m.type === 'entrada') out.src = m.src; else out.cat = m.cat; }
+      else { out.method = m.method; if (m.type === 'entrada') out.src = m.src; else { out.cat = m.cat; out.sub = m.sub || null; } }
       if (m.raw) out.raw = m.raw;
       if (m.ref) out.ref = m.ref;
       const r = rateFor(out.date) || {};
       out.rate = (m.date === out.date && m.rate) ? m.rate : (r.bs || null);
       out.cad = (m.date === out.date && m.cad) ? m.cad : (r.cad || 0.72);
       closeSheet();
-      try { if (isNew) await store.addMov(out); else { if (out.type !== 'cambio') { out.to = null; out.toAmt = null; } if (out.type === 'entrada') out.cat = null; else out.src = null; await store.updateMov(m.id, out); } toast('Guardado'); }
+      try { if (isNew) await store.addMov(out); else { if (out.type !== 'cambio') { out.to = null; out.toAmt = null; } if (out.type === 'entrada') { out.cat = null; out.sub = null; } else out.src = null; if (out.type === 'cambio') out.sub = null; await store.updateMov(m.id, out); } toast('Guardado'); }
       catch (e) { toast('No se pudo guardar: ' + e.message); }
     };
     if ($('#fDel')) $('#fDel').onclick = async e => {
@@ -486,6 +513,20 @@ function exitSheet() {
       setTimeout(() => toast('Tu teléfono no deja cerrarla desde aquí. Usa el botón de inicio o desliza hacia arriba.'), 300);
     };
   });
+}
+function catDetailSheet(cat) {
+  const [a, b, , , lbl] = periodRange();
+  const list = inRange(a, b).filter(t => t.type === 'gasto' && t.cat === cat).sort((x, y) => y.date.localeCompare(x.date));
+  const total = list.reduce((s, t) => s + inBase(t), 0);
+  const bySub = {}; list.forEach(t => { const k = t.sub ? subName(cat, t.sub) || 'Sin detalle' : 'Sin detalle'; bySub[k] = (bySub[k] || 0) + inBase(t); });
+  const byNote = {}; list.forEach(t => { const k = (t.note || '').trim() || 'Sin nota'; byNote[k] = (byNote[k] || 0) + inBase(t); });
+  const c = catOf(cat);
+  const hasSubs = subsOf(cat).length > 0;
+  openSheet(`<h3>${esc(c.n)}</h3><p class="hint">${esc(lbl)} · ${list.length} gastos · total ${showBase(total)}</p>
+    ${hasSubs ? `<div class="sec"><h3>Por detalle</h3></div><div class="card pad">${bars(Object.entries(bySub).sort((x, y) => y[1] - x[1]).map(([l, v]) => ({ l, v, c: c.c })))}</div>` : `<p class="hint">Esta categoría no tiene subcategorías. Puedes agregarlas en Ajustes → Categorías.</p>`}
+    <div class="sec"><h3>Por descripción</h3></div><div class="card pad">${bars(Object.entries(byNote).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([l, v]) => ({ l, v, c: c.c })))}</div>
+    <div class="sec"><h3>Movimientos</h3></div><div class="card">${list.map(txRow).join('') || '<div class="empty">Sin gastos</div>'}</div>
+    <button class="btn ghost" id="cdClose">Cerrar</button>`, () => { $('#cdClose').onclick = closeSheet; });
 }
 function rateSheet() {
   const r = curRate() || {};
@@ -511,6 +552,7 @@ function listSheet(kind, id) {
     ${isAcct ? `<div class="row2"><div class="field"><label for="lCur">Moneda</label><select id="lCur" ${used ? 'disabled' : ''}>${CURS.map(c => `<option ${c === it.cur ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="field"><label for="lIni">Saldo inicial</label><input id="lIni" inputmode="decimal" value="${numStr(it.ini)}"></div></div>
       ${isNew ? '' : `<div class="field"><label for="lHoy">¿Cuánto tienes hoy? (opcional)</label><input id="lHoy" inputmode="decimal" placeholder="Hoy la app calcula ${esc(money(balances()[id] || 0, it.cur))}"></div><p class="hint">Si lo escribes, la app ajusta el saldo inicial para que, con los movimientos que ya anotaste, hoy te dé justo eso.</p>`}`
       : `<div class="field"><label>Color</label><div class="chips" id="lC">${PALETTE.map(c => `<button class="chip" data-c="${c}" aria-pressed="${c === it.c}" style="background:${c};width:30px;height:30px;padding:0;border-width:3px;border-color:${c === it.c ? 'var(--ink)' : 'transparent'}" aria-label="Color"></button>`).join('')}</div></div>`}
+    ${kind === 'cat' ? `<div class="field"><label for="lSubs">Subcategorías (separadas por coma)</label><input id="lSubs" value="${esc((it.subs || []).map(z => z.n).join(', '))}" placeholder="Carne, Verduras, Queso, Huevos"></div><p class="hint">Opcional. Sirve para ver en qué se gasta más dentro de esta categoría.</p>` : ''}
     <div class="field"><label for="lK">Palabras clave (separadas por coma)</label><input id="lK" value="${esc((it.k || []).join(', '))}" placeholder="${isAcct ? 'zelle, banco' : 'mercado, super'}"></div>
     <p class="hint">${isAcct ? 'Si escribes una de estas palabras en el registro rápido, el movimiento va a esta cuenta.' : 'Si escribes una de estas palabras, la app elige esta ' + title + ' sola.'}</p>
     <button class="btn accent" id="lSave">Guardar</button>
@@ -530,7 +572,9 @@ function listSheet(kind, id) {
         S.accounts = isNew ? [...S.accounts, a] : S.accounts.map(x => x.id === id ? a : x);
       } else {
         const key = isNew ? (kind[0] + Date.now().toString(36)) : id;
-        const next = { ...coll, [key]: { n, c: color, k } };
+        const item = { ...(isNew ? {} : coll[id]), n, c: color, k };
+        if (kind === 'cat') { const old = it.subs || []; item.subs = $('#lSubs').value.split(',').map(x => x.trim()).filter(Boolean).map(x => old.find(z => subId(z.n) === subId(x)) || { n: x, k: [] }); }
+        const next = { ...coll, [key]: item };
         if (kind === 'cat') S.cats = next; else S.srcs = next;
       }
       closeSheet(); await store.saveSettings(S); toast('Guardado');
@@ -552,13 +596,14 @@ function loadXLSX() {
   return xlsxLoading || (xlsxLoading = new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'vendor/xlsx.full.min.js'; s.onload = res; s.onerror = () => { xlsxLoading = null; rej(new Error('sin conexión')); }; document.head.appendChild(s); }));
 }
 async function exportExcel(scope) {
-  let a = '0000-01-01', b = '9999-12-31', name = 'Mis Finanzas - todo';
+  let a = '0000-01-01', b = '9999-12-31', name = 'Respaldo Mis Finanzas ' + today();
   if (scope === 'period') { const p = periodRange(); a = p[0]; b = p[1]; name = 'Mis Finanzas ' + a + ' a ' + b; }
   try { await loadXLSX(); } catch (e) { toast('Necesitas internet para descargar el Excel'); return; }
   const list = inRange(a, b).sort((x, y) => x.date.localeCompare(y.date));
   const rows = list.map(t => ({
     Fecha: t.date, Referencia: t.ref || '', Tipo: t.type === 'gasto' ? 'Gasto' : t.type === 'entrada' ? 'Entrada' : 'Cambio', Descripción: t.note,
     'Categoría / Fuente': t.type === 'gasto' ? catOf(t.cat).n : t.type === 'entrada' ? srcOf(t.src).n : '',
+    Subcategoría: t.type === 'gasto' && t.sub ? subName(t.cat, t.sub) : '',
     Cuenta: acct(t.acct).n, 'Cuenta destino': t.type === 'cambio' ? acct(t.to).n : '', Método: METHODS[t.method] || '',
     Monto: t.type === 'gasto' ? -t.amt : t.type === 'entrada' ? t.amt : -t.amt, Moneda: t.cur,
     'Monto que entra': t.type === 'cambio' ? t.toAmt : '', 'Tasa Bs/$': bsRate(t) ? +bsRate(t).toFixed(2) : '',
@@ -570,7 +615,15 @@ async function exportExcel(scope) {
   const bySrc = {}; list.filter(t => t.type === 'entrada').forEach(t => bySrc[t.src] = (bySrc[t.src] || 0) + toUSD(t));
   const sum = [...Object.entries(bySrc).map(([k, v]) => ({ Tipo: 'Entrada', Concepto: srcOf(k).n, 'Total $': +v.toFixed(2) })), ...Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ Tipo: 'Gasto', Concepto: catOf(k).n, 'Total $': +v.toFixed(2) }))];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum), 'Resumen');
+  if (scope === 'all') {
+    const bal = balances();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(S.accounts.map(x => ({ Cuenta: x.n, Moneda: x.cur, 'Saldo inicial': +x.ini || 0, 'Saldo de hoy': +(bal[x.id] || 0).toFixed(2), 'Palabras clave': (x.k || []).join(', ') }))), 'Cuentas');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.values(S.cats).map(c => ({ Categoría: c.n, Subcategorías: (c.subs || []).map(z => z.n).join(', '), 'Palabras clave': (c.k || []).join(', ') }))), 'Categorías');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.values(S.srcs).map(c => ({ Fuente: c.n, 'Palabras clave': (c.k || []).join(', ') }))), 'Fuentes');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.keys(RATES).sort().map(d => ({ Fecha: d, 'Bs por $': RATES[d].bs || '', '$ por CAD': RATES[d].cad || '', Origen: RATES[d].src === 'manual' ? 'A mano' : 'Automática' }))), 'Tasas');
+  }
   XLSX.writeFile(wb, name + '.xlsx');
+  toast('Excel descargado');
 }
 
 /* ================= Navegación y eventos ================= */
@@ -583,7 +636,7 @@ function render() {
 function go(r) { if (document.activeElement) document.activeElement.blur(); route = r; if (r !== 'registrar') { sessionLog = []; draft = null; photoQueue = []; photoTotal = 0; } render(); if (r !== 'registrar') view.scrollTop = 0; }
 
 document.addEventListener('click', e => {
-  const el = e.target.closest('button,[data-go]'); if (!el) return;
+  const el = e.target.closest('button,[data-go],[data-catdet]'); if (!el) return;
   const d = el.dataset;
   if (d.go) { if (d.go === 'movs') movAcct = null; renderMovs.lim = 30; go(d.go); }
   else if (d.acct) { movAcct = d.acct; movFilter = 'todos'; go('movs'); }
@@ -593,6 +646,7 @@ document.addEventListener('click', e => {
   else if (d.period) { period = d.period; pOffset = 0; renderReportes(); }
   else if (d.poff) { pOffset = Math.min(0, pOffset + +d.poff); renderReportes(); }
   else if (d.base) { S.base = d.base; store.saveSettings(S); }
+  else if (d.catdet) catDetailSheet(d.catdet);
   else if (d.edit) { const m = MOVS.find(x => x.id === d.edit); if (m) movSheet({ ...m }); }
   else if (d.sheet) {
     if (d.sheet === 'rate') rateSheet();
@@ -624,6 +678,12 @@ async function main() {
       MOVS = data.movs || []; RATES = data.rates || {};
       if (!data.settings) { store.saveSettings(structuredClone(DEFAULT_SETTINGS)); return; }
       S = { ...structuredClone(DEFAULT_SETTINGS), ...data.settings };
+      if (!S.subsSeeded) {
+        const cats = { ...S.cats };
+        for (const [k, subs] of Object.entries(DEFAULT_SUBS)) if (cats[k] && !(cats[k].subs && cats[k].subs.length)) cats[k] = { ...cats[k], subs };
+        S.cats = cats; S.subsSeeded = true;
+        store.saveSettings(S);
+      }
       $('#tabbar').hidden = false;
       const typing = document.activeElement && document.activeElement.id === 'q';
       if (route === 'registrar' && (typing || photoBusy || (draft && draft.foto) || photoQueue.length)) { /* no interrumpir mientras escribe o revisa fotos */ }
