@@ -225,7 +225,7 @@ function renderInicio() {
   const d = new Date();
   view.innerHTML = `
   ${store.mode === 'local' ? `<div class="banner"><b>Modo prueba.</b> Los datos se guardan solo en este teléfono hasta que conectemos tu Firebase.</div>` : ''}
-  <div class="hello"><div><small>${DOW[d.getDay()][0].toUpperCase() + DOW[d.getDay()].slice(1)} ${d.getDate()} de ${MES[d.getMonth()]}</small><h2>Hola${USER && USER.name ? ', ' + esc(USER.name) : ''}</h2></div>${rateBadge()}</div>
+  <div class="hello"><button class="closebtn" data-exit aria-label="Salir">✕</button><div style="flex:1"><small>${DOW[d.getDay()][0].toUpperCase() + DOW[d.getDay()].slice(1)} ${d.getDate()} de ${MES[d.getMonth()]}</small><h2>Hola${USER && USER.name ? ', ' + esc(USER.name) : ''}</h2></div>${rateBadge()}</div>
   <div class="hero">
     <div><div class="lbl">Tienes en total</div><div class="big num">$${fmt(totalUSD)}</div>${r.bs ? `<div class="lbl num">≈ ${fmt(totalUSD * r.bs, 0)} Bs</div>` : ''}</div>
     <div class="row num"><div class="mini">Entró en ${MES[d.getMonth()]}<b>+${showBase(m.i)}</b></div><div class="mini">Gastaste en ${MES[d.getMonth()]}<b>−${showBase(m.g)}</b></div></div>
@@ -474,6 +474,19 @@ function movSheet(m) {
   openSheet('', draw);
 }
 
+function exitSheet() {
+  openSheet(`<h3>Salir</h3><p class="hint">Todo lo que anotaste ya está guardado.</p>
+    <button class="btn accent" id="xClose">Cerrar la app</button>
+    ${store.mode === 'cloud' ? `<button class="btn ghost" data-signout>Cerrar sesión</button><p class="hint">Cierra la sesión solo si otra persona va a usar este teléfono. Para volver a entrar tendrás que tocar "Entrar con Google".</p>` : ''}
+    <button class="btn ghost" id="xCancel">Seguir en la app</button>`, () => {
+    $('#xCancel').onclick = closeSheet;
+    $('#xClose').onclick = () => {
+      closeSheet();
+      try { window.close(); } catch (e) {}
+      setTimeout(() => toast('Tu teléfono no deja cerrarla desde aquí. Usa el botón de inicio o desliza hacia arriba.'), 300);
+    };
+  });
+}
 function rateSheet() {
   const r = curRate() || {};
   openSheet(`<h3>Tasa de hoy</h3><p class="hint">Se busca sola cada día cuando hay internet. Si no carga o quieres otra, escríbela aquí.</p>
@@ -588,7 +601,8 @@ document.addEventListener('click', e => {
     else { const [k, id] = d.sheet.split(':'); listSheet(k, id); }
   }
   else if (d.export) exportExcel(d.export);
-  else if ('signout' in d) store.signOut();
+  else if ('signout' in d) { closeSheet(); store.signOut(); }
+  else if ('exit' in d) exitSheet();
 });
 $('#sheetBack').addEventListener('click', closeSheet);
 
