@@ -208,7 +208,12 @@ function parse(raw) {
   let ac = null;
   const kwMatch = a => (a.k || []).some(w => w && new RegExp('\\b' + norm(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(s));
   if (cur) ac = S.accounts.filter(a => a.cur === cur).find(kwMatch) || null;
-  else { ac = S.accounts.find(a => kwMatch(a) && !(a.k || []).every(w => w === 'efectivo' || w === 'cash')) || null; if (ac) cur = ac.cur; }
+  else {
+    // sin moneda escrita: sólo una palabra propia de la cuenta (zelle, binance…) cambia la moneda; "tarjeta" o "banco" no
+    const GEN = ['efectivo', 'cash', 'tarjeta', 'banco', 'en linea', 'online', 'debito', 'credito', 'punto'];
+    const hit = (a, w) => w && new RegExp('\\b' + norm(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(s);
+    ac = S.accounts.find(a => (a.k || []).some(w => hit(a, w) && !GEN.includes(norm(w)))) || null; if (ac) cur = ac.cur;
+  }
   if (!cur) cur = 'Bs';
   if (!ac) ac = S.accounts.find(a => a.cur === cur) || S.accounts[0];
   if (cur === 'Bs' && /efectivo|billete/.test(s)) ac = S.accounts.find(a => a.cur === 'Bs' && /efectivo/i.test(a.n)) || ac;
@@ -250,12 +255,15 @@ function learn(note, type, id) {
   S.learned = { ...S.learned, [key]: id };
   store.saveSettings(S);
 }
-function fromReceipt(text) {
+// conf: qué tan segura fue la lectura de la foto (0-100; texto pegado = 100).
+function fromReceipt(text, conf = 100) {
   const r = extraerRecibo(text);
-  if (!r.monto && r.tipo !== 'pagomovil' && !r.entrada) { const its = extraerItems(text); if (its.length >= 2) r.monto = +its.reduce((a, it) => a + it.amt, 0).toFixed(2); }
+  const isFac = r.tipo === 'factura' || r.tipo === 'ticket';
+  // Sin TOTAL, la suma de productos sólo se usa si la foto se leyó bien (si no, sería un monto inventado).
+  if (!r.monto && isFac && !r.entrada && conf >= 70) { const its = extraerItems(text); if (its.length >= 2) r.monto = +its.reduce((a, it) => a + it.amt, 0).toFixed(2); }
   if (!r.monto) return null;
   const name = r.negocio || r.concepto || '';
-  const synth = `${r.entrada ? '+' : ''}${name} ${String(r.monto).replace('.', ',')} ${r.moneda === 'USD' ? '$' : r.moneda === 'USDT' ? 'usdt' : 'bs'} ${r.tipo === 'pagomovil' ? 'pm' : ''}`;
+  const synth = `${r.entrada ? '+' : ''}${name} ${String(r.monto).replace('.', ',')} ${r.moneda === 'USD' ? '$' : r.moneda === 'USDT' ? 'usdt' : 'bs'} ${r.tipo === 'pagomovil' ? 'pm' : r.tipo === 'voucher' ? 'punto' : ''}`;
   const d = parse(synth);
   if (!d) return null;
   if (d.type === 'gasto' && d.cat === 'otros') { const t = norm(text); for (const [k, c] of Object.entries(S.cats)) if ((c.k || []).some(w => w && t.includes(norm(w)))) { d.cat = k; break; } }
@@ -265,7 +273,8 @@ function fromReceipt(text) {
   if (r.referencia) d.ref = r.referencia;
   d.raw = '';
   d.foto = { tipo: r.tipo, rif: r.rif, text, pages: String(text).split(PAGE_SEP).length };
-  if (d.type === 'gasto' && r.tipo !== 'pagomovil') {
+  if (conf < 60) d.foto.dudosa = true;
+  if (d.type === 'gasto' && isFac) {
     const items = extraerItems(text).filter(it => it.amt < d.amt * 1.05);
     if (items.length >= 2) {
       // si los productos no dicen la categoría, se mira cuál tiene más detalles reconocidos
@@ -283,7 +292,7 @@ function attachPago(inv, pm) {
   if (Math.abs(pm.amt - inv.amt) > Math.max(1, inv.amt * 0.03)) return null;
   return { ...inv, ref: pm.ref || inv.ref, method: pm.method, acct: pm.acct, amt: pm.amt, date: pm.date, foto: { ...inv.foto, pago: true } };
 }
-const isInvoiceDraft = d => d && d.foto && d.type === 'gasto' && d.foto.tipo !== 'pagomovil';
+const isInvoiceDraft = d => d && d.foto && d.type === 'gasto' && (d.foto.tipo === 'factura' || d.foto.tipo === 'ticket');
 // ¿Ya hay un gasto guardado que parece el mismo (factura y pago móvil del mismo gasto)?
 function findMatch(d) {
   if (d.type !== 'gasto') return null;
@@ -485,8 +494,9 @@ function previewHTML(p) {
   return `<div class="preview"><div class="line"><button class="typebtn" id="ptype" style="background:${isIn ? 'var(--in)' : 'var(--out)'}">${isIn ? 'Entrada' : 'Gasto'} ⇅</button><span class="num" style="font-weight:800;font-size:15px">${money(p.amt, p.cur)}</span>${eq}${p.date !== today() ? `<span class="pill">${dlabel(p.date)}</span>` : ''}</div>
   <div class="line"><select id="pcat" aria-label="${isIn ? 'Fuente' : 'Categoría'}">${opts}</select><select id="pacct" aria-label="Cuenta">${accs}</select><span class="pill">${METHODS[p.method]}</span><button class="pill" id="pedit" type="button">Editar</button></div>
   ${!isIn && !p.items ? `<div class="line"><select id="psub" aria-label="Detalle">${subOptions(p.cat, p.sub)}</select>${isVehCat(p.cat) ? `<select id="pveh" aria-label="Vehículo">${vehOptions(p.veh)}</select>` : ''}</div>${isVehCat(p.cat) ? `<div class="line"><input id="pkm" inputmode="numeric" placeholder="Kilometraje (opcional)" value="${p.km || ''}" aria-label="Kilometraje" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:12px;padding:9px 12px;font:inherit;background:var(--surface);color:var(--ink)"></div>` : ''}` : ''}
-  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : (p.items ? 'factura' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket' })[p.foto.tipo])}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span>${p.foto.pages > 1 ? `<span class="pill">${p.foto.pages} páginas juntas</span>` : ''}${p.foto.pago ? `<span class="pill" style="color:var(--in)">Pago móvil unido</span>` : ''}</div>
-  ${p.type === 'gasto' && p.foto.tipo !== 'pagomovil' ? `<div class="line"><span class="hint" style="width:100%">¿La factura sigue en otra foto?</span><button class="pill" id="ppastepage" type="button">Pegar otra página</button><button class="pill" id="paddpage" type="button">Foto de otra página</button></div>` : ''}
+  ${p.foto ? `<div class="line"><span class="pill">${p.foto.pasted ? 'Del texto pegado' : 'De la foto'}: ${p.type === 'entrada' ? 'pago recibido' : (p.items ? 'factura' : ({ pagomovil: 'pago móvil', factura: 'factura', ticket: 'ticket', voucher: 'punto de venta' })[p.foto.tipo])}</span><span class="hint">${esc(p.note)}${p.ref ? ' · Ref ' + esc(p.ref) : ''}</span>${p.foto.pages > 1 ? `<span class="pill">${p.foto.pages} páginas juntas</span>` : ''}${p.foto.pago ? `<span class="pill" style="color:var(--in)">Pago móvil unido</span>` : ''}</div>
+  ${p.foto.dudosa ? `<div class="banner" style="margin:4px 0">La foto no se leyó muy bien. <b>Revisa que el monto (${money(p.amt, p.cur)}) y la fecha sean correctos</b>; si no, toca Editar.</div>` : ''}
+  ${p.type === 'gasto' && (p.foto.tipo === 'factura' || p.foto.tipo === 'ticket') ? `<div class="line"><span class="hint" style="width:100%">¿La factura sigue en otra foto?</span><button class="pill" id="ppastepage" type="button">Pegar otra página</button><button class="pill" id="paddpage" type="button">Foto de otra página</button></div>` : ''}
   ${p.items ? `<details class="hint" id="pitems"><summary><b>${p.items.length} productos</b> · ${esc(splitOf(p.items, p.amt).map(x => partName(x.cat || p.cat, x.sub) + ' ' + money(x.amt, p.cur)).join(' · '))}${(() => { const sum = p.items.reduce((s, i) => s + i.amt, 0); return Math.abs(sum - p.amt) <= 1 ? '' : sum < p.amt ? ` <span>(los productos suman ${money(sum, p.cur)}; el IVA y otros cargos se reparten entre ellos)</span>` : ` <span style="color:var(--out)">(los productos suman ${money(sum, p.cur)}, más que el total; se reparte el total)</span>`; })()}</summary>
     ${p.items.map((it, i) => `<div class="line" style="margin-top:4px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.desc)}</span><b class="num">${money(it.amt, p.cur)}</b><select data-item="${i}" aria-label="Categoría de ${esc(it.desc)}">${catSubOptions(it.cat || p.cat, it.sub)}</select></div>`).join('')}</details>` : ''}
   ${p.match ? (() => { const m = MOVS.find(x => x.id === p.match); return m ? `<div class="banner" style="margin:6px 0 0"><b>Parece el mismo gasto</b> que ya guardaste: ${esc(m.note)} · ${dlabel(m.date)} · ${money(m.amt, m.cur)}.<br>Al tocar la flecha se <b>unen</b> en un solo gasto (no se cuenta dos veces).<div class="line" style="margin-top:6px"><button class="pill" id="pnomatch" type="button">No, guardar aparte</button></div></div>` : ''; })() : ''}
@@ -627,9 +637,9 @@ function renderRegistrar() {
     const nf = photoQueue[0], inv = draft;
     try {
       const { leerFoto } = await import('./ocr.js');
-      if (!nf._text) nf._text = await leerFoto(nf, () => {});
+      if (!nf._text) { nf._text = await leerFoto(nf, () => {}); nf._conf = leerFoto.conf; }
       if (draft !== inv || photoQueue[0] !== nf) return;
-      const pm = fromReceipt(nf._text), comb = attachPago(inv, pm);
+      const pm = fromReceipt(nf._text, nf._conf), comb = attachPago(inv, pm);
       if (!comb) return;
       photoQueue.shift(); draft = comb;
       const lbl = photoTotal > 1 ? `Fotos ${photoTotal - photoQueue.length - 1} y ${photoTotal - photoQueue.length} de ${photoTotal}` : '';
@@ -654,6 +664,8 @@ function renderRegistrar() {
     try {
       const { leerFoto } = await import('./ocr.js');
       let text = file._text || await leerFoto(file, pr => { const el = $('#ocrp'); if (el) el.textContent = Math.round(pr * 100) + '%'; }).finally(() => { photoBusy = false; });
+      const conf = file._text ? (file._conf ?? 100) : (leerFoto.conf ?? 100);
+      photoBusy = false;
       let r0 = extraerRecibo(text);
       // La factura en pantalla todavía no tiene TOTAL: esta foto es su siguiente página.
       if (!pageBase && prev && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(prev.foto.text) && extraerItems(text).length) { pageBase = prev.foto.text; toast('La junto con la página anterior de la factura'); }
@@ -662,9 +674,9 @@ function renderRegistrar() {
       if (photoQueue.length && r0.tipo !== 'pagomovil' && !r0.entrada && !hasTotalLine(text) && extraerItems(text).length) {
         pageBase = text; toast('Página leída. La junto con la siguiente foto.'); return nextPhoto();
       }
-      draft = fromReceipt(text);
+      draft = fromReceipt(text, conf);
       const comb = attachPago(prev, draft); if (comb) { draft = comb; toast('Pago móvil unido a la factura'); }
-      if (!draft) { pv.innerHTML = `<div class="preview"><b>${lbl ? lbl + ': ' : ''}no encontré el monto.</b><span class="hint">Escríbelo abajo (ej: farmacia 1.250 pm) o salta esta foto.</span><div class="line">${skipBtn}</div><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; bindQueue(); return; }
+      if (!draft) { pv.innerHTML = `<div class="preview"><b>${lbl ? lbl + ': ' : ''}${conf < 60 ? 'no pude leer bien esta foto.' : 'no encontré el monto.'}</b><span class="hint">${conf < 60 ? 'Puede estar borrosa, torcida o con mucho fondo. ' : ''}Escribe el gasto abajo, por ejemplo: <b>gasolina 4.910 punto</b> o <b>farmacia 1.250 pm</b>. O prueba otra foto más de cerca.</span><div class="line">${skipBtn}</div><details class="hint"><summary>Ver texto leído</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(text)}</pre></details></div>`; bindQueue(); q.focus(); return; }
       const dup = draft.ref && MOVS.find(m => m.ref && m.ref === draft.ref);
       pv.innerHTML = (lbl || dup ? `<div class="line" style="margin-bottom:6px">${lbl ? `<span class="pill">${lbl}</span>` : ''}${dup ? `<span class="pill" style="color:var(--out)">Ya anotaste esta referencia (${dshort(dup.date)})</span>` : ''}${skipBtn}</div>` : `<div class="line" style="margin-bottom:6px">${skipBtn}</div>`) + previewHTML(draft);
       bind(); bindQueue();

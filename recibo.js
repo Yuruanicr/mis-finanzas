@@ -61,7 +61,8 @@ function monto(lines, tipo) {
       for (const s of src) {
         const all = [...s.matchAll(new RegExp(NUM, 'g'))].filter(x => !/^\d{5,}$/.test(x[1].replace(/[.,\s]/g, '')) || /[.,]\d{2}$/.test(x[1]));
         if (all.length) {
-          const last = all[all.length - 1], v = aNumero(last[1]);
+          const dec = all.filter(x => /[.,]\d{2}$/.test(x[1]));
+          const last = (dec.length ? dec : all)[(dec.length ? dec : all).length - 1], v = aNumero(last[1]);
           // la moneda que está pegada al número; si la línea tiene varios montos, el "$" de otro no cuenta
           const near = moneda(s.slice(Math.max(0, last.index - 5), last.index) + ' ' + s.slice(last.index + last[1].length, last.index + last[1].length + 4));
           const cur = near || (all.length === 1 ? moneda(lines[i]) || moneda(s) : null);
@@ -72,11 +73,22 @@ function monto(lines, tipo) {
     });
     return best;
   };
+  if (tipo === 'voucher') return pick(/\bmonto\b|\btotal\b|\bimporte\b/, /sub\s*-?\s*total/) || null;
   if (tipo === 'pagomovil') return pick(/\bmonto|importe|\bbs\.?\s*\d|cantidad/) || pick(/total/);
   return pick(/\btotal\b|total a pagar|monto total|neto a pagar|importe total/, /sub\s*-?\s*total|total\s+items|total\s+art|cant/) || pick(/\bmonto|\bpagar|efectivo|tarjeta|debito/) || null;
 }
 
 function negocio(lines, tipo) {
+  if (tipo === 'voucher') {
+    const bad = /venta|debito|credito|mastercard|visa|maestro|banco|provincial|banesco|mercantil|venezuela|clave|invalida|requiere|firma|terminal|lote|ticket|version|aprobad|autor|operac|monto|fecha|hora|copia|cliente|comercio|debit/;
+    const mi = lines.findIndex(l => /\bmonto\b/i.test(plain(l)));
+    let best = null;
+    lines.forEach((l, i) => {
+      if (mi >= 0 && i > mi) return;
+      for (const m of l.matchAll(/\b([A-ZÁÉÍÓÚÑ]{3,}(?:\s[A-ZÁÉÍÓÚÑ]{3,}){1,3})\b/g)) if (!bad.test(plain(m[1]))) best = m[1];
+    });
+    return best ? limpia(best) : null;
+  }
   if (tipo === 'pagomovil') {
     for (let i = 0; i < lines.length; i++) {
       const l = plain(lines[i]);
@@ -111,6 +123,7 @@ export function extraerRecibo(texto) {
   const p = plain(t);
   let tipo = 'ticket';
   if (/pago\s*m[oó0]vil|pagomovil|operaci[oó]n exitosa|transferencia exitosa|comprobante de (pago|transferencia|operaci)|beneficiario|destinatario/.test(p)) tipo = 'pagomovil';
+  else if (/venta\s*d[eé]bito|venta\s*cr[eé]dito|no requiere firma|debit mastercard|\bmaestro\b|\bterminal\b.*\blote\b|\blote\b.*\bticket\b|aid\s*:\s*a0/.test(p)) tipo = 'voucher';
   else if (/factura/.test(p)) tipo = 'factura';
   const m = monto(lines, tipo);
   let ref = null;
@@ -118,7 +131,7 @@ export function extraerRecibo(texto) {
   if (rm) ref = rm[1];
   let banco = null;
   for (const [c, n, al] of BANCOS) if (al.some(a => p.includes(a)) || new RegExp('\\b' + c + '\\b').test(p)) { banco = n; break; }
-  const rif = (t.match(/\b([JGVE])\s*-?\s*(\d{7,9})\s*-?\s*(\d)?\b/i) || []).slice(1).filter(Boolean).join('-').toUpperCase() || null;
+  const rif = tipo === 'voucher' ? ((t.match(/rif\s*[:.]?\s*([JGVE])\s*-?\s*(\d{7,9})/i) || []).slice(1).join('-').toUpperCase() || null) : (t.match(/\b([JGVE])\s*-?\s*(\d{7,9})\s*-?\s*(\d)?\b/i) || []).slice(1).filter(Boolean).join('-').toUpperCase() || null;
   // ¿Dinero que te llegó? (comprobantes o avisos de pago recibido)
   const entrada = /recibiste|has recibido|hemos recibido|recibido de|recibio un|pago recibido|abono|te (ha )?enviado|te envi[oó]|acreditad|deposito recibido|transferencia recibida|ingreso a tu cuenta/.test(p);
   if (entrada && tipo === 'ticket') tipo = 'pagomovil';
