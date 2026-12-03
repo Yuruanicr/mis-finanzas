@@ -61,6 +61,15 @@ function itemCat(desc, def) {
   return def || 'otros';
 }
 // La categoría donde va la mayor parte de la factura.
+// Lo que eliges para un producto se recuerda: la próxima factura con ese producto va directo ahí.
+function learnItem(it) {
+  const w = norm(it.desc).split(/[^a-zñ]+/).find(x => x.length >= 4); if (!w || !S.cats[it.cat]) return;
+  const c = S.cats[it.cat];
+  if (it.sub) { const subs = subsOf(it.cat).map(z => subId(z.n) === it.sub && !(z.k || []).includes(w) ? { ...z, k: [...(z.k || []), w] } : z); S.cats = { ...S.cats, [it.cat]: { ...c, subs } }; }
+  else if (!(c.k || []).includes(w)) S.cats = { ...S.cats, [it.cat]: { ...c, k: [...(c.k || []), w] } };
+  else return;
+  store.saveSettings(S);
+}
 function mainCat(items) { const by = {}; items.forEach(it => by[it.cat] = (by[it.cat] || 0) + it.amt); return Object.entries(by).sort((a, b) => b[1] - a[1])[0][0]; }
 // Partes de un gasto [{ cat, sub, f }] (f = fracción del monto). Una factura desglosada puede repartirse en varias categorías.
 function partsOf(t) {
@@ -432,7 +441,7 @@ async function mergeCats(from, into, newName) {
   return moved.length;
 }
 function catSubOptions(cat, sub) {
-  return Object.entries(S.cats).map(([k, c]) => `<optgroup label="${esc(c.n)}"><option value="${k}|" ${k === cat && !sub ? 'selected' : ''}>${esc(c.n)}</option>${subsOf(k).map(z => `<option value="${k}|${subId(z.n)}" ${k === cat && subId(z.n) === sub ? 'selected' : ''}>${esc(c.n)} › ${esc(z.n)}</option>`).join('')}</optgroup>`).join('');
+  return `<optgroup label="Crear"><option value="__newsub">+ Nuevo detalle en ${esc(catOf(cat).n)}…</option><option value="__newcat">+ Nueva categoría…</option></optgroup>` + Object.entries(S.cats).map(([k, c]) => `<optgroup label="${esc(c.n)}"><option value="${k}|" ${k === cat && !sub ? 'selected' : ''}>${esc(c.n)}</option>${subsOf(k).map(z => `<option value="${k}|${subId(z.n)}" ${k === cat && subId(z.n) === sub ? 'selected' : ''}>${esc(c.n)} › ${esc(z.n)}</option>`).join('')}</optgroup>`).join('');
 }
 function subOptions(cat, sel) { return `<option value="">— Detalle (opcional) —</option>` + subsOf(cat).map(z => `<option value="${subId(z.n)}" ${subId(z.n) === sel ? 'selected' : ''}>${esc(z.n)}</option>`).join('') + NEWOPT('sub'); }
 function previewHTML(p) {
@@ -467,7 +476,14 @@ function renderRegistrar() {
     if (c) c.onchange = () => {
       if (c.value === '__new') { const id = addInline(draft.type === 'entrada' ? 'src' : 'cat'); if (id) { if (draft.type === 'entrada') draft.src = id; else { draft.cat = id; draft.sub = null; } draft._learn = true; } pv.innerHTML = previewHTML(draft); bind(); return; }
       if (draft.type === 'entrada') draft.src = c.value; else { draft.cat = c.value; draft.sub = findSub(c.value, norm(draft.note || '')); if (draft.items) { const old = draft.items.length ? mainCat(draft.items) : null; draft.items = draft.items.map(it => it.cat === old || !it.cat ? { ...it, cat: c.value, sub: findSub(c.value, norm(it.desc)) } : it); } } draft._learn = true; pv.innerHTML = previewHTML(draft); bind(); };
-    pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => { const [ic, is] = sel.value.split('|'); Object.assign(draft.items[+sel.dataset.item], { cat: ic, sub: is || null }); draft.cat = mainCat(draft.items); const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
+    pv.querySelectorAll('[data-item]').forEach(sel => sel.onchange = () => {
+      const it = draft.items[+sel.dataset.item];
+      let ic, is;
+      if (sel.value === '__newcat') { ic = addInline('cat'); is = null; }
+      else if (sel.value === '__newsub') { ic = it.cat || draft.cat; is = addInline('sub', ic); if (!is) ic = null; }
+      else [ic, is] = sel.value.split('|');
+      if (ic) { Object.assign(it, { cat: ic, sub: is || null }); learnItem(it); }
+      draft.cat = mainCat(draft.items); const op = $('#pitems').open; pv.innerHTML = previewHTML(draft); bind(); $('#pitems').open = op; });
     const ap = $('#paddpage'); if (ap) ap.onclick = () => { pageBase = draft.foto.text; toast('Elige la foto de la otra página'); $('#photoIn').click(); };
     const pp = $('#ppastepage'); if (pp) pp.onclick = () => { pageBase = draft.foto.text; pasteClip(); };
     const nm = $('#pnomatch'); if (nm) nm.onclick = () => { draft.match = null; pv.innerHTML = previewHTML(draft); bind(); };
